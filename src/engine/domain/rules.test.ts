@@ -6,11 +6,28 @@ import {
   findFirstLegalMovement,
   moveUnitForPlayer,
   resolveSiegesForPlayer,
+  resolveNextCombatForPlayer,
   rollRandomEventForPlayer,
   setStage,
 } from './rules';
 
 describe('domain rules', () => {
+  it.each([
+    ['wrong_player', '1'],
+    ['combatants_missing', '0'],
+  ])('preserves pending combat and all domain state on %s rejection', (reason, declaredByPlayerId) => {
+    const state = buildInitialGameState({ seed: 'atomic-combat' });
+    state.stage = 'combat';
+    state.pendingCombats = [{
+      attackerHex: { col: -1, row: -1 },
+      defenderHex: { col: -2, row: -2 },
+      declaredByPlayerId,
+    }];
+    const before = structuredClone(state);
+    expect(resolveNextCombatForPlayer(state, '0')).toEqual({ ok: false, reason });
+    expect(state).toEqual(before);
+  });
+
   it('executes early turn stage actions', () => {
     const state = buildInitialGameState({ seed: 'rules-seed' });
     const playerID = state.turnOrder[0]!;

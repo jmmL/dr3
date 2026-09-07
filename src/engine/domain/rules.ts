@@ -505,7 +505,7 @@ export function resolveNextCombatForPlayer(
   if (getStageForPlayer(G, playerID) !== 'combat') {
     return { ok: false, reason: 'wrong_stage' };
   }
-  const pending = G.pendingCombats.shift();
+  const pending = G.pendingCombats[0];
   if (!pending) return { ok: false, reason: 'no_pending_combat' };
   if (pending.declaredByPlayerId !== playerID) {
     return { ok: false, reason: 'wrong_player' };
@@ -533,6 +533,7 @@ export function resolveNextCombatForPlayer(
     return { ok: false, reason: 'no_combat_strength' };
   }
 
+  G.pendingCombats.shift();
   const modifier = calculateCombatModifier(attackerStrength, defenderStrength);
   const attackRoll = rollDie(G.rngState);
   const defendRoll = rollDie(attackRoll.nextState);

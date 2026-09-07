@@ -55,7 +55,7 @@ export function applyDomainMove<R extends DomainResult>(
 
 The bridge consumes runtime state and a domain operation. It produces the operation result and commits domain fields only on success; it never persists `hexMap`. Read-only selectors can continue using `toDomainState` until Task 3 supplies actor context there.
 
-- [ ] **1.1 Add the failing actual-client regression to `dr3-game.test.ts`.**
+- [x] **1.1 Add the failing actual-client regression to `dr3-game.test.ts`.**
 
 ```ts
 it('persists RNG advancement after a runtime event', () => {
@@ -67,7 +67,7 @@ it('persists RNG advancement after a runtime event', () => {
 });
 ```
 
-- [ ] **1.2 Add bridge transaction tests and a failed combat-resolution test.** The callback below intentionally attempts mutation before rejection so the transaction guarantee is exercised independently of individual helper discipline.
+- [x] **1.2 Add bridge transaction tests and a failed combat-resolution test.** The callback below intentionally attempts mutation before rejection so the transaction guarantee is exercised independently of individual helper discipline.
 
 ```ts
 it('discards all attempted changes when an operation rejects', () => {
@@ -86,8 +86,8 @@ it('discards all attempted changes when an operation rejects', () => {
 
 Add imports from the existing setup/rng modules and the new bridge. Also assert a successful callback replacing `rngState`, `log` and `pendingCombats` commits all three and omits `hexMap`. Construct a pending combat declared by the wrong player and prove direct `resolveNextCombatForPlayer` leaves its queue unchanged on rejection.
 
-- [ ] **1.3 Run red:** `npm test -- src/game/runtime-bridge.test.ts src/game/dr3-game.test.ts src/engine/domain/rules.test.ts`. Expect the RNG client regression to fail on equal before/after state and the bridge tests to fail until the new module exists.
-- [ ] **1.4 Implement the bridge around a detached serialisable runtime draft.** boardgame.io provides Immer drafts to moves: do not call `structuredClone` directly on that Proxy. Materialise the JSON-safe runtime fields before cloning/operating, attach the static map only to the domain view, and commit replacements from the operated-on domain object, not the pre-operation object.
+- [x] **1.3 Run red:** `npm test -- src/game/runtime-bridge.test.ts src/game/dr3-game.test.ts src/engine/domain/rules.test.ts`. Expect the RNG client regression to fail on equal before/after state and the bridge tests to fail until the new module exists.
+- [x] **1.4 Implement the bridge around a detached serialisable runtime draft.** boardgame.io provides Immer drafts to moves: do not call `structuredClone` directly on that Proxy. Materialise the JSON-safe runtime fields before cloning/operating, attach the static map only to the domain view, and commit replacements from the operated-on domain object, not the pre-operation object.
 
 ```ts
 const draft = JSON.parse(JSON.stringify(runtime)) as RuntimeGameState;
@@ -101,7 +101,9 @@ return result;
 ```
 
 Move map/view ownership to the bridge module if needed to avoid a circular import from `dr3-game.ts`. Keep exported compatibility selectors in the game wrapper. Switch every mutating wrapper handler to the bridge. In `resolveNextCombatForPlayer`, validate the queue head and combatants before removing it. Do not broadly rewrite rule helpers.
-- [ ] **1.5 Run green and the required gate**, review changes for static-map leakage and failed-operation side effects, then commit the explicit changed files with `fix: commit domain moves atomically`. Open and monitor this small PR before proceeding.
+- [x] **1.5 Run green and the required gate**, review changes for static-map leakage and failed-operation side effects, then commit the explicit changed files with `fix: commit domain moves atomically`. Open and monitor this small PR before proceeding.
+
+Task 1 implemented on 2026-09-07: actual-client RNG and rejected-combat regressions failed before the fix; focused tests pass. Full local/remote verification is recorded in the implementation PR. Later tasks remain open.
 
 ## Task 2 — Replace the dice generator and version its state
 

@@ -1,7 +1,7 @@
 import type { Game } from 'boardgame.io';
 import { INVALID_MOVE, TurnOrder } from 'boardgame.io/core';
-import type { GameState, RuntimeGameState, TurnStage } from '@/types';
-import { loadHexMap } from '@/data/load-refs';
+import type { RuntimeGameState, TurnStage } from '@/types';
+import { applyDomainMove, toDomainState } from './runtime-bridge';
 import { buildInitialGameState, type SetupOptions } from '@/engine/domain/setup';
 import { assertValidRuntimeGameState } from './runtime-state';
 import {
@@ -19,14 +19,10 @@ import {
   scoreVictoryPointsFromFactionState,
 } from '@/engine/domain/rules';
 
+export { toDomainState } from './runtime-bridge';
+
 export type DR3SetupData = SetupOptions;
 export type { RuntimeGameState } from '@/types';
-
-const STATIC_HEX_MAP = loadHexMap();
-
-export function toDomainState(G: RuntimeGameState): GameState {
-  return { ...G, hexMap: STATIC_HEX_MAP };
-}
 
 function transitionStage(G: RuntimeGameState, nextStage: TurnStage): void {
   G.stage = nextStage;
@@ -74,7 +70,7 @@ export const DR3Game: Game<RuntimeGameState, Record<string, unknown>, DR3SetupDa
         restoreSnapshot: restoreSnapshotMove,
         rollRandomEvent: ({ G, playerID, events }) => {
           if (!ensureStage(G, 'rollEvents')) return INVALID_MOVE;
-          const result = rollRandomEventForPlayer(toDomainState(G), playerID);
+          const result = applyDomainMove(G, (domain) => rollRandomEventForPlayer(domain, playerID));
           if (!result.ok) return INVALID_MOVE;
           transitionStage(G, 'drawCard');
           events.setPhase?.('drawCard');
@@ -92,7 +88,7 @@ export const DR3Game: Game<RuntimeGameState, Record<string, unknown>, DR3SetupDa
         restoreSnapshot: restoreSnapshotMove,
         drawDiplomacyCard: ({ G, playerID, events }) => {
           if (!ensureStage(G, 'drawCard')) return INVALID_MOVE;
-          const result = drawDiplomacyCardForPlayer(toDomainState(G), playerID);
+          const result = applyDomainMove(G, (domain) => drawDiplomacyCardForPlayer(domain, playerID));
           if (!result.ok) return INVALID_MOVE;
           transitionStage(G, 'diplomacy');
           events.setPhase?.('diplomacy');
@@ -110,12 +106,12 @@ export const DR3Game: Game<RuntimeGameState, Record<string, unknown>, DR3SetupDa
         restoreSnapshot: restoreSnapshotMove,
         conductDiplomacy: ({ G, playerID, events }, factionId: string, action: 'activate' | 'deactivate' = 'activate') => {
           if (!ensureStage(G, 'diplomacy')) return INVALID_MOVE;
-          const result = conductDiplomacyForPlayer(
-            toDomainState(G),
+          const result = applyDomainMove(G, (domain) => conductDiplomacyForPlayer(
+            domain,
             playerID,
             factionId,
             action,
-          );
+          ));
           if (!result.ok) return INVALID_MOVE;
           transitionStage(G, 'siegeResolution');
           events.setPhase?.('siegeResolution');
@@ -133,7 +129,7 @@ export const DR3Game: Game<RuntimeGameState, Record<string, unknown>, DR3SetupDa
         restoreSnapshot: restoreSnapshotMove,
         resolveSieges: ({ G, playerID, events }) => {
           if (!ensureStage(G, 'siegeResolution')) return INVALID_MOVE;
-          const result = resolveSiegesForPlayer(toDomainState(G), playerID);
+          const result = applyDomainMove(G, (domain) => resolveSiegesForPlayer(domain, playerID));
           if (!result.ok) return INVALID_MOVE;
           transitionStage(G, 'movement');
           events.setPhase?.('movement');
@@ -151,7 +147,9 @@ export const DR3Game: Game<RuntimeGameState, Record<string, unknown>, DR3SetupDa
         restoreSnapshot: restoreSnapshotMove,
         moveUnit: ({ G, playerID }, unitId: string, col: number, row: number) => {
           if (!ensureStage(G, 'movement')) return INVALID_MOVE;
-          const result = moveUnitForPlayer(toDomainState(G), playerID, unitId, { col, row });
+          const result = applyDomainMove(G, (domain) =>
+            moveUnitForPlayer(domain, playerID, unitId, { col, row }),
+          );
           if (!result.ok) return INVALID_MOVE;
         },
         toCombatPhase: ({ G, events }) => {
@@ -172,17 +170,17 @@ export const DR3Game: Game<RuntimeGameState, Record<string, unknown>, DR3SetupDa
         restoreSnapshot: restoreSnapshotMove,
         declareCombat: ({ G, playerID }, attackerCol: number, attackerRow: number, defenderCol: number, defenderRow: number) => {
           if (!ensureStage(G, 'combat')) return INVALID_MOVE;
-          const result = declareCombatForPlayer(
-            toDomainState(G),
+          const result = applyDomainMove(G, (domain) => declareCombatForPlayer(
+            domain,
             playerID,
             { col: attackerCol, row: attackerRow },
             { col: defenderCol, row: defenderRow },
-          );
+          ));
           if (!result.ok) return INVALID_MOVE;
         },
         resolveCombat: ({ G, playerID }) => {
           if (!ensureStage(G, 'combat')) return INVALID_MOVE;
-          const result = resolveNextCombatForPlayer(toDomainState(G), playerID);
+          const result = applyDomainMove(G, (domain) => resolveNextCombatForPlayer(domain, playerID));
           if (!result.ok) return INVALID_MOVE;
         },
         endTurn: ({ G, events }) => {

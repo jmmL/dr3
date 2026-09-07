@@ -53,6 +53,8 @@ Code and assets are considered **Good** when they are:
 
 **Learning:** Test complete player handoff and RNG continuation through the boardgame.io client. A shallow domain-state spread can discard top-level replacements, and deterministic dice can still have unreachable outcomes.
 
+**Learning:** Domain moves receive Immer proxies. Materialise a detached serialisable draft, then commit the operated-on root only on success; validate combat queue entries before dequeuing them.
+
 ## First Steps
 - Review the active plan in `docs/plans/` relevant to the task. The current roadmap is `docs/plans/2026-09-06-solo-game-implementation-plan.md`; its first package is `docs/plans/2026-09-06-runtime-foundations-plan.md`. The March recovery tracker is historical.
 - Confirm no changes are made under `docs/refs/` unless explicitly authorized.

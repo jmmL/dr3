@@ -29,6 +29,18 @@ function runToMovement(client: ReturnType<typeof createClient>): void {
 }
 
 describe('DR3Game', () => {
+  it('persists RNG advancement after a runtime event', () => {
+    const client = createClient();
+    try {
+      const before = structuredClone(client.getState()!.G.rngState);
+      client.moves.rollRandomEvent!();
+      expect(client.getState()!.G.stage).toBe('drawCard');
+      expect(client.getState()!.G.rngState).not.toEqual(before);
+    } finally {
+      client.stop();
+    }
+  });
+
   it('starts in rollEvents stage', () => {
     const client = createClient();
     expect(getCurrentPlayerStage(client)).toBe('rollEvents');
