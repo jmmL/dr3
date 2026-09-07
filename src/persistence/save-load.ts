@@ -1,7 +1,7 @@
 import type { RuntimeGameState } from '@/types';
 import { assertValidRuntimeGameState } from '@/game/runtime-state';
 
-export const SAVE_SCHEMA_VERSION = 2;
+export const SAVE_SCHEMA_VERSION = 3;
 const SAVE_KEY_PREFIX = 'dr3:save:';
 
 export interface SaveMetadata {
@@ -31,6 +31,11 @@ function assertValidSaveObject(value: unknown): asserts value is SavedGame {
     throw new Error('Invalid save payload.');
   }
   const candidate = value as Partial<SavedGame>;
+  if (candidate.schemaVersion === 2) {
+    throw new Error(
+      'Prototype save version 2 is incompatible with the versioned Alea RNG.',
+    );
+  }
   if (candidate.schemaVersion !== SAVE_SCHEMA_VERSION) {
     throw new Error(
       `Unsupported save schema version ${String(candidate.schemaVersion)}.`,

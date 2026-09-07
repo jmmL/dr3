@@ -45,4 +45,5 @@ export type {
   PlayerState,
   GameState,
   RuntimeGameState,
+  RngState,
 } from './game-state';

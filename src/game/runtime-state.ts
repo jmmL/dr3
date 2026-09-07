@@ -1,4 +1,4 @@
-import type { RuntimeGameState, TurnStage } from '@/types';
+import type { RngState, RuntimeGameState, TurnStage } from '@/types';
 
 const TURN_STAGES: TurnStage[] = [
   'rollEvents',
@@ -156,6 +156,36 @@ function assertPendingCombats(value: unknown, label: string): void {
   });
 }
 
+function assertRngState(
+  value: unknown,
+  label: string,
+): asserts value is RngState {
+  assertRecord(value, label);
+  const keys = ['algorithm', 'c', 's0', 's1', 's2'];
+  if (
+    Object.keys(value).length !== keys.length ||
+    keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
+  ) {
+    throw new Error(
+      `${label} must contain exactly algorithm, c, s0, s1 and s2.`,
+    );
+  }
+  if (value.algorithm !== 'alea-v1') {
+    throw new Error(`${label}.algorithm must be alea-v1.`);
+  }
+  assertNumber(value.c, `${label}.c`);
+  if (!Number.isInteger(value.c) || value.c < 0 || value.c >= 2091639) {
+    throw new Error(`${label}.c must be an integer from 0 through 2091638.`);
+  }
+  for (const key of ['s0', 's1', 's2']) {
+    const fraction = value[key];
+    assertNumber(fraction, `${label}.${key}`);
+    if (fraction < 0 || fraction >= 1) {
+      throw new Error(`${label}.${key} must be at least 0 and less than 1.`);
+    }
+  }
+}
+
 export function assertValidRuntimeGameState(
   value: unknown,
 ): asserts value is RuntimeGameState {
@@ -173,7 +203,5 @@ export function assertValidRuntimeGameState(
   assertPendingCombats(value.pendingCombats, 'state.pendingCombats');
   assertStringArray(value.log, 'state.log');
   assertString(value.seed, 'state.seed');
-  if (!Array.isArray(value.rngState) || value.rngState.some((entry) => typeof entry !== 'number')) {
-    throw new Error('state.rngState must be an array of numbers.');
-  }
+  assertRngState(value.rngState, 'state.rngState');
 }

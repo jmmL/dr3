@@ -132,7 +132,7 @@ export function roll2d6(state: RngState): {
 };
 ```
 
-- [ ] **2.1 Write the parity-regression test using existing API names.**
+- [x] **2.1 Write the parity-regression test using existing API names.**
 
 ```ts
 it('can produce every ordered pair of ordinary dice', () => {
@@ -148,8 +148,8 @@ it('can produce every ordered pair of ordinary dice', () => {
 ```
 
 Add tests for range/integer results, repeatable seeded streams, distinct successive states, JSON round-trip continuation, all totals 2–12, invalid bounds, and a fixed deterministic frequency sanity check with generous bounds. This catches degeneracy; it is not a statistical certification. Compare a pinned sequence with the locally inspected upstream generator when porting it.
-- [ ] **2.2 Run red:** `npm test -- src/engine/domain/rng.test.ts`. Confirm the current algorithm cannot generate all 36 pairs.
-- [ ] **2.3 Port the generator and implement bounded integer selection.** Draw a 32-bit word from the Alea output and use rejection sampling to avoid modulo bias. Retain every consumed next state, including a rejected sample. The sampling operation is:
+- [x] **2.2 Run red:** `npm test -- src/engine/domain/rng.test.ts`. Confirm the current algorithm cannot generate all 36 pairs.
+- [x] **2.3 Port the generator and implement bounded integer selection.** Draw a 32-bit word from the Alea output and use rejection sampling to avoid modulo bias. Retain every consumed next state, including a rejected sample. The sampling operation is:
 
 ```ts
 export function nextInt(state: RngState, maxExclusive: number): RngRoll {
@@ -167,8 +167,10 @@ export function nextInt(state: RngState, maxExclusive: number): RngRoll {
 ```
 
 Require an integer bound in `[1, 0x1_0000_0000]`. Keep randomness out of UI code and avoid consuming game randomness for CPU search. Use Fisher–Yates with this integer sampler for later deck/turn-order shuffles.
-- [ ] **2.4 Bump the save schema, validate exact algorithm/state shape and update current tests.** Preserve old exported files; explicitly reject v2 saves as prototype-incompatible. Do not reinterpret the old LCG state as Alea. Task 4 will introduce a separate, fully specified session-envelope version.
-- [ ] **2.5 Run the focused tests and local gate**, review licensing and all RNG assignments through Task 1's bridge, then commit `fix: make seeded dice cover valid outcomes` and open/monitor its PR.
+- [x] **2.4 Bump the save schema, validate exact algorithm/state shape and update current tests.** Preserve old exported files; explicitly reject v2 saves as prototype-incompatible. Do not reinterpret the old LCG state as Alea. Task 4 will introduce a separate, fully specified session-envelope version.
+- [x] **2.5 Run the focused tests and local gate**, review licensing and all RNG assignments through Task 1's bridge, then commit `fix: make seeded dice cover valid outcomes` and open/monitor its PR.
+
+Task 2 implemented on 2026-09-07: the pair regression failed at 9/36 with the old generator; Alea matches 50,000 upstream draws and preserves rejected-sample continuation. Save schema 3 explicitly rejects prototype v2.
 
 ## Task 3 — One A–F sequence per player; one shuffled order per round
 

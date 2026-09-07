@@ -55,6 +55,8 @@ Code and assets are considered **Good** when they are:
 
 **Learning:** Domain moves receive Immer proxies. Materialise a detached serialisable draft, then commit the operated-on root only on success; validate combat queue entries before dequeuing them.
 
+**Learning:** Bounded RNG tests must force a rejected sample and verify continuation from the accepted draw; seeing every dice outcome alone does not prove rejection sampling preserves the stream.
+
 ## First Steps
 - Review the active plan in `docs/plans/` relevant to the task. The current roadmap is `docs/plans/2026-09-06-solo-game-implementation-plan.md`; its first package is `docs/plans/2026-09-06-runtime-foundations-plan.md`. The March recovery tracker is historical.
 - Confirm no changes are made under `docs/refs/` unless explicitly authorized.

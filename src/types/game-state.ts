@@ -18,6 +18,14 @@ export interface PlayerState {
   isHuman: boolean;
 }
 
+export interface RngState {
+  algorithm: 'alea-v1';
+  c: number;
+  s0: number;
+  s1: number;
+  s2: number;
+}
+
 export interface GameState {
   hexMap: HexMap;
   units: Record<string, UnitState>;
@@ -37,7 +45,7 @@ export interface GameState {
   }>;
   log: string[];
   seed: string;
-  rngState: number[];
+  rngState: RngState;
 }
 
 export type RuntimeGameState = Omit<GameState, 'hexMap'>;
