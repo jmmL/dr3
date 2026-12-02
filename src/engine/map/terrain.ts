@@ -63,44 +63,59 @@ export function hasCommonDryNeighbor(map: HexMap, a: HexCoord, b: HexCoord): boo
   return false;
 }
 
-export function isMajorRiverCrossing(map: HexMap, from: HexData, to: HexData): boolean {
-  if (!hasTerrain(from, 'major_river') || !hasTerrain(to, 'major_river')) {
-    return false;
+/**
+ * Checks whether two adjacent hexes share a common inland neighbor (not sea, lake, major_river,
+ * seashore, or port) — used to detect major-river crossings including at river mouths.
+ */
+function hasCommonInlandNeighbor(map: HexMap, a: HexCoord, b: HexCoord): boolean {
+  const neighborsA = new Set(getNeighborCoords(map, a.col, a.row).map((c) => hexKey(c.col, c.row)));
+  for (const nb of getNeighborCoords(map, b.col, b.row)) {
+    const key = hexKey(nb.col, nb.row);
+    if (!neighborsA.has(key)) continue;
+    const hex = getHex(map, nb.col, nb.row);
+    if (!hex) continue;
+    if (
+      !hasTerrain(hex, 'sea') &&
+      !hasTerrain(hex, 'lake') &&
+      !hasTerrain(hex, 'major_river') &&
+      !hasTerrain(hex, 'seashore') &&
+      !hasTerrain(hex, 'port')
+    ) {
+      return true;
+    }
   }
-  return !hasCommonDryNeighbor(map, from, to);
+  return false;
+}
+
+export function isMajorRiverCrossing(map: HexMap, from: HexData, to: HexData): boolean {
+  const fromMajor = hasTerrain(from, 'major_river');
+  const toMajor = hasTerrain(to, 'major_river');
+  if (fromMajor && toMajor) {
+    return !hasCommonInlandNeighbor(map, from, to);
+  }
+  // River mouth (e.g., The Deep between (14,18) major_river and (13,19) seashore)
+  if ((fromMajor && isCoastalHex(to)) || (isCoastalHex(from) && toMajor)) {
+    return !hasCommonInlandNeighbor(map, from, to);
+  }
+  return false;
+}
+
+export function isCoastalHex(hex: HexData): boolean {
+  return hasTerrain(hex, 'seashore') || hasTerrain(hex, 'port');
 }
 
 export function isWaterBoundaryBlockedForLand(map: HexMap, from: HexData, to: HexData): boolean {
-  if (hasTerrain(from, 'seashore') && hasTerrain(to, 'seashore')) {
+  // Rule 19.8.4: land units moving between two coastal (seashore/port) hexes cross an all-sea
+  // hexside unless both hexes share a mutual neighbor that is neither sea, lake, nor major_river.
+  if (isCoastalHex(from) && isCoastalHex(to)) {
     if (!hasCommonDryNeighbor(map, from, to)) {
-      // Allow moving along a peninsula/island coast if neither hex is separated by open water;
-      // Rule 19.8.4: if no mutual dry neighbor, check whether any mutual neighbor is non-sea land
-      const nA = new Set(getNeighborCoords(map, from.col, from.row).map((c) => hexKey(c.col, c.row)));
-      let hasAnyLandBridge = false;
-      for (const nb of getNeighborCoords(map, to.col, to.row)) {
-        if (!nA.has(hexKey(nb.col, nb.row))) continue;
-        const h = getHex(map, nb.col, nb.row);
-        if (h && !isPureWaterHex(h)) {
-          hasAnyLandBridge = true;
-          break;
-        }
-      }
-      if (!hasAnyLandBridge) return true;
+      return true;
     }
   }
+  // Rule 19.7.3: same rule for all-lake hexsides between lakeshore hexes.
   if (hasTerrain(from, 'lakeshore') && hasTerrain(to, 'lakeshore')) {
     if (!hasCommonDryNeighbor(map, from, to)) {
-      const nA = new Set(getNeighborCoords(map, from.col, from.row).map((c) => hexKey(c.col, c.row)));
-      let hasAnyLandBridge = false;
-      for (const nb of getNeighborCoords(map, to.col, to.row)) {
-        if (!nA.has(hexKey(nb.col, nb.row))) continue;
-        const h = getHex(map, nb.col, nb.row);
-        if (h && !isPureWaterHex(h)) {
-          hasAnyLandBridge = true;
-          break;
-        }
-      }
-      if (!hasAnyLandBridge) return true;
+      return true;
     }
   }
   return false;
@@ -164,7 +179,8 @@ export function computeTerrainStepCost(
     }
   }
 
-  // Major river crossing (Rule 19.4.1-19.4.3)
+  // Major river crossing (Rule 19.4.1-19.4.3): must start movement phase in river hex & pay +2 penalty cumulatively
+  let majorRiverPenalty = 0;
   if (isMajorRiverCrossing(catalog.map, from, to)) {
     if (!atStartOfMove) {
       return {
@@ -174,7 +190,7 @@ export function computeTerrainStepCost(
         reason: 'Crossing a major river requires starting the movement phase in that hex.',
       };
     }
-    return { passable: true, cost: 2, mustStop: false };
+    majorRiverPenalty = 2;
   }
 
   // Home kingdom terrain bonus (Rule 6.3): monarchs & regulars have both forest_walking & mountaineer in home country
@@ -214,7 +230,9 @@ export function computeTerrainStepCost(
   }
 
   if (totalCost === 0) {
-    totalCost = 1;
+    totalCost = majorRiverPenalty > 0 ? majorRiverPenalty : 1;
+  } else {
+    totalCost += majorRiverPenalty;
   }
 
   return { passable: true, cost: totalCost, mustStop };
