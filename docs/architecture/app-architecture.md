@@ -1,134 +1,82 @@
-# DR3 Web App Architecture (Recovery Baseline)
+# DR3 Web App Architecture
 
 ## Scope
 
-Single-player DR3 prototype running as a static web app with deterministic rules helpers, a trusted movement/combat slice, and explicit conformance coverage classification. The PRD remains the intent document; this file describes the currently trusted implementation rather than aspirational completeness.
+Single-player web implementation of **Divine Right (3rd Edition — Basic Game)** running as a static React + Vite application backed by a pure, deterministic TypeScript rules engine.
 
 ## Technology Stack
 
-- Runtime framework: `boardgame.io` (`src/game/dr3-game.ts`)
-- UI framework: React + Vite (`src/App.tsx`, `src/ui/HexBoard.tsx`)
-- Language: TypeScript
-- Unit/integration/conformance tests: Vitest
-- End-to-end tests: Playwright
-- Hosting/deploy target: GitHub Pages (`.github/workflows/deploy-pages.yml`)
+- **Engine:** Pure TypeScript immutable state reducer (`src/engine/reduce.ts`) with deterministic `xoshiro128**` PRNG (`src/engine/rng.ts`)
+- **UI:** React 18 + TypeScript + Vite (`src/App.tsx`, `src/ui/`)
+- **Map Rendering:** Hybrid hardware-accelerated `<canvas>` map layer (`public/assets/dr3hires.jpg`, 2556×1824) + odd-r pointy-top SVG hex/counter overlay (`src/ui/components/HexBoard.tsx`, `src/ui/map-calibration.ts`)
+- **Testing:** Vitest (unit, rulebook coverage, invariants, and 250-game soak/fuzz suite) + Playwright (Chromium & WebKit/iOS Safari E2E)
+- **Hosting:** Static bundle deployed to GitHub Pages via `.github/workflows/deploy-pages.yml`
 
 ## System Overview
 
 ```text
-React UI (App + HexBoard)
+React UI (App + HexBoard + Side Drawer)
         |
-boardgame.io client + DR3Game wrapper
+useGameSession / useMapCamera hooks
         |
-Trusted runtime slice (movement/combat/persistence)
+Pure Engine API (applyAction / getLegalActions / getPlayerView)
         |
-Rule helpers + conformance adapters
+Rules, Map & Invariants (src/engine/rules/*, map/*, invariants.ts)
         |
-Reference datasets (docs/refs/*.json)
+Reference Catalog (src/data/load-refs.ts <- docs/refs/*.json)
 ```
 
 ## Module Boundaries
 
-### Game Wrapper
+### Engine Core (`src/engine/`)
 
-- `src/game/dr3-game.ts` owns turn stages, move wiring, and translation between runtime state and domain state.
-- Runtime state omits static reference data from saves/snapshots where possible; `hexMap` is reconstructed from refs.
-- `stage` is kept in `G` because save/restore snapshots do not include `ctx.phase`; this is the only intentional boardgame.io flow mirror.
+- `types/` — strongly typed game state (`STATE_SCHEMA_VERSION = 3`), actions, catalog definitions, and `DomainResult<T>` (`ok` / `fail`).
+- `reduce.ts` — single authoritative `applyAction(state, action, catalog)` entrypoint dispatching across rules modules, updating `revision` / logs, and reconciling active sieges.
+- `legal.ts` — `getLegalActions(state, playerId, catalog)` providing the shared action contract for UI and CPU.
+- `view.ts` — `getPlayerView(state, viewerPlayerId)` masking opponent hands, unrevealed monarch personalities, deck order, and PRNG internals.
+- `invariants.ts` — `validateStateInvariants` and `validateActionTransition` enforcing counter conservation, stacking legality, movement bounds, siege validity, and causal VP accounting.
+- `map/` — odd-r hex grid math (`hex-grid.ts`), visually audited water/fleet-land/major-river edge tables (`audited-edges.ts`), terrain/movement helpers (`terrain.ts`), and binary-heap Dijkstra pathfinding (`pathfinding.ts`).
+- `rules/` — modular Basic Game mechanics (`setup.ts`, `deployment.ts`, `turns.ts`, `events.ts`, `diplomacy.ts`, `personalities.ts`, `siege.ts`, `movement.ts`, `combat.ts`).
+- `scenarios/dev-scenarios.ts` — preset playtest/regression scenarios (*Mountain Pass Ambush*, *Castle Siege*, *Amphibious Landing*, *Treacherous Diplomacy*, *Zorn Setup*).
+- `soak/run-soak.ts` — multi-player seeded CPU soak runner with negative-action fuzzing, mid-game save/load round-trips, and `PlayerView` isolation assertions.
 
-### Domain And Rules
+### AI Driver (`src/ai/cpu-driver.ts`)
 
-- `src/engine/domain/setup.ts` builds deterministic initial state.
-- `src/engine/domain/rng.ts` provides seeded randomness helpers.
-- `src/engine/domain/rules.ts` handles the trusted gameplay slice:
-  - movement legality
-  - combat declaration and resolution
-  - player-control semantics for controlled factions
-- Earlier/later phases still exist in the wrapper, but they are not considered fully trusted game logic yet.
+- Operates strictly through `getPlayerView` projections and `getLegalActions` (`pickCpuActionFromState` / `pickCpuActionFromView`) so the CPU never inspects hidden opponent state.
 
-### Engine Helpers
+### Data Loading (`src/data/load-refs.ts`)
 
-- `src/engine/combat/`, `src/engine/movement/`, `src/engine/siege/`, `src/engine/map/`, `src/engine/units/`, `src/engine/leaders/` provide rule-focused pure helpers used by domain services and conformance adapters.
+- Loads and caches the canonical `ReferenceCatalog` from `docs/refs/*.json` and builds the exact 32-card Basic Game diplomacy deck.
 
-### Data Loading
+### Persistence (`src/persistence/save-load.ts`)
 
-- `src/data/load-refs.ts` loads canonical reference JSON from `docs/refs/*.json` and maps compact keys to typed runtime structures.
-- The PRD still targets `.min.json` as the long-term authoritative runtime source; that migration has not been completed.
+- Versioned `SaveEnvelope` (`SAVE_ENVELOPE_VERSION = 3`) serialization/deserialization validated by `validateStateInvariants`.
+- Supports `localStorage` slot saves, JSON file import/export, undo history stacks, and Vitest regression-fixture export.
 
-### UI Layer
+### UI Layer (`src/ui/`, `src/App.tsx`)
 
-- `src/App.tsx` is the shell for stage actions, status text, trusted-slice messaging, save/load/import/export controls, and CPU trigger.
-- `src/ui/HexBoard.tsx` renders the board as custom SVG polygons and unit stacks.
-- UI now exposes movement and combat declaration/resolution for the trusted slice. Legality still lives in the engine.
+- `useGameSession.ts` manages `GameState`, human/CPU turn stepping, stage gates, selection/hover path previews, undo, and save/load actions.
+- `useMapCamera.ts` handles cursor-anchored wheel zoom, pointer/touch pan & pinch-zoom, keyboard navigation, and viewport fit/centering.
+- `components/` isolates the top HUD (`TurnHud`), map layers (`HexBoard`, `MapCanvasLayer`, `CounterChitLayer`, `MapAuditLayer`), collapsible 3-tab drawer (`Sidebar`, `HexInspectorSection`, `DiplomacyPanel`, `CombatStagePanel`, `StageActionPanel`, `PendingDecisionPanel`), and modals (`NewGameModal`, `DevScenariosModal`).
 
-### Persistence
+## Turn Flow (Basic Game Sequence of Play)
 
-- `src/persistence/save-load.ts` provides local storage slot save/load, import/export payload validation, and metadata listing.
+Each round shuffles active players (`roundOrder`) and steps each player through Steps A–F (`TURN_STAGES`):
 
-### CPU
+1. `rollEvents` — A. Random Events (2d6 table, rolls 2–12)
+2. `drawCard` — B. Draw Diplomacy Card
+3. `diplomacy` — C. Conduct Diplomacy
+4. `siegeResolution` — D. Resolve Sieges
+5. `movement` — E. Movement (land, fleet, embark/debark)
+6. `combat` — F. Resolve Combat (declarations, retreat before combat, resolution, casualties, advance)
 
-- `src/ai/cpu-bot.ts` integrates boardgame.io bot APIs for baseline CPU turns.
+## Testing & Quality Gates
 
-## Turn Flow (Current)
-
-Current stage sequence remains:
-
-1. `rollEvents`
-2. `drawCard`
-3. `diplomacy`
-4. `siegeResolution`
-5. `movement`
-6. `combat`
-
-Trusted UI slice tests:
-- `src/test/e2e/app.spec.ts`
-- `src/test/e2e/board.contract.spec.ts`
-
-## Testing And Quality Gates
-
-### Local Validation Commands
-
-1. `npm run verify:base`
-2. `npm run test:e2e:portable`
-3. `npm run test:local:visual`
-
-### CI Enforcement
-
-`/.github/workflows/ci.yml` still runs the unified verification pipeline, while local work should treat `verify:base` + `test:e2e:portable` as the practical recovery gate.
-
-- lint
-- unit + conformance adapter tests
-- conformance fixture validation
-- Playwright e2e
-- production build
-
-## Deployment
-
-- Static bundle is built with Vite and deployed via GitHub Pages workflow in `.github/workflows/deploy-pages.yml`.
-- Deployment path uses `dist/` artifact upload.
-
-## Architectural Decision Records (from dr3-old)
-
-These decisions were reinforced by analysis of the prior `dr3-old` implementation (307 commits, React 19 + Zustand + Vite).
-
-### ADR-1: Conformance suite over code-only tests
-dr3-old encoded rules only in TypeScript test files with no declarative spec. When tests failed it was unclear whether the test or the rule was wrong. DR3 uses declarative JSON conformance specs (`docs/conformance/`) with rule references for traceability — the spec is the source of truth, adapters verify code matches it.
-
-### ADR-2: Reference data as JSON, not TypeScript
-dr3-old had an 8,600-line `mapData.ts` that was impossible to diff, validate, or share with other tools. DR3 uses `docs/refs/*.min.json` loaded at runtime, keeping data separate from logic.
-
-### ADR-3: Persistence as first-class concern
-dr3-old added persistence as a 46-line afterthought with no schema versioning. DR3 treats save/load as a trusted-slice system with schema-versioned snapshots and shape validation on import.
-
-### ADR-4: Component size limit (400 lines)
-dr3-old's `GameControls.tsx` grew to 1,913 lines handling 5+ concerns with fragile hook dependencies. ESLint `max-lines` rule enforces a 400-line warning for `src/**/*.tsx` to prevent recurrence.
-
-### ADR-5: boardgame.io trade-offs
-Chosen for turn/phase management, multiplayer readiness, and deterministic RNG seeding. Accept framework constraints (e.g. `ctx.phase` not persisted in snapshots) rather than fighting them.
-
-## Known Gaps
-
-- The 2026-09-06 [runtime review](../plans/2026-09-06-solo-game-implementation-plan.md) reproduced broken player handoff, lost RNG updates and unreachable dice outcomes despite the existing gate passing. Its proposed architecture is not yet implemented; use the linked review to qualify the trusted-slice claims above.
-- Diplomacy/cards, random events, sieges, and victory conditions are not yet trusted runtime systems.
-- 16 conformance chunks are currently unwired, and 10 are adapter-only.
-- CPU quality remains baseline only.
-- Mobile/iOS browser coverage remains a separate lane from the portable local gate.
+- **Base Gate (`npm run verify:base`):** ESLint (`max-lines` warning at 400 lines for non-test `.tsx`), Vitest unit/rulebook tests with v8 coverage thresholds (70% branches, 80% functions/lines/statements), and `tsc && vite build`.
+- **Local Gate (`npm run test:local:gate`):** `verify:base` + portable Chromium Playwright E2E (`src/test/e2e/app.spec.ts`).
+- **Full E2E (`npm run test:e2e`):** Chromium + WebKit (`ios-safari`) Playwright projects.
+- **Soak Telemetry (`npm run test:soak`):** 250 seeded 2P–6P 20-round CPU games (`src/test/soak/soak.spec.ts`).
+- **CI Workflows (`.github/workflows/`):**
+  - `ci.yml` — runs lint, `test:coverage`, build, and Playwright E2E (`chromium` + `webkit`) on `main` pushes and PRs.
+  - `conformance-validation.yml` — runs `scripts/validate_conformance_suite.py` when `docs/conformance/` or the validator changes.
+  - `deploy-pages.yml` — builds and deploys `dist/` to GitHub Pages on `main` pushes.

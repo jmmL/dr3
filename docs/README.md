@@ -1,29 +1,13 @@
 # Documentation Index
 
-## Product Intent
+## Architecture & Roadmap
 
-- `docs/prd/divine-right-prd.md` - product requirements and intent.
+- `docs/architecture/app-architecture.md` — as-built v2 architecture, module boundaries, and verification gates.
+- `docs/backlog.md` — living implementation & polish backlog (Epics 1–6).
+- `docs/rulebook-coverage-matrix.md` — section-by-section Basic Game rulebook coverage mapped to Vitest suites.
 
-## Architecture
+## Conformance & Reference Data
 
-- `docs/architecture/app-architecture.md` - as-built architecture, module boundaries, and quality gates.
-
-## Planning
-
-- `docs/plans/README.md` - active and archived plan index.
-- `docs/plans/2026-09-06-solo-game-implementation-plan.md` - current review and roadmap for faithful solo play against a capable CPU.
-- `docs/plans/2026-09-06-runtime-foundations-plan.md` - detailed first implementation package.
-
-## Conformance Suite
-
-- `docs/conformance/` - fixture chunks, schema, and coverage matrix.
-- `scripts/validate_conformance_suite.py` - fixture and coverage validation script.
-
-## Tooling
-
-- `docs/tooling/mcp-playwright.md` - MCP Playwright setup notes.
-- `docs/tooling/dependency-audit.md` - current dependency audit triage.
-
-## Reference Data
-
-- `docs/refs/README.md` - reference datasets and validation instructions.
+- `docs/conformance/` — read-only conformance edge-case fixtures, JSON schema, and coverage matrix.
+- `scripts/validate_conformance_suite.py` — validates conformance fixtures and `coverage_matrix.json`.
+- `docs/refs/README.md` — canonical reference datasets (`docs/refs/*.json`) and Python schema validators.
