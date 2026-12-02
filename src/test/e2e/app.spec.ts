@@ -1,148 +1,85 @@
 import { expect, test } from '@playwright/test';
 
-test.beforeEach(async ({ page }) => {
-  await page.goto('/');
-});
+test.describe('DR3 Phase 1 Tabletop Shell & Turn Loop', () => {
+  test('renders calibrated Minaria map, faithful setup, hex inspector, and full player-to-CPU handoff', async ({
+    page,
+  }) => {
+    const consoleErrors: string[] = [];
+    const failedRequests: string[] = [];
 
-test('starts game and shows initial stage', async ({ page }) => {
-  await expect(page.getByRole('heading', { name: 'Divine Right 3' })).toBeVisible();
-  await expect(page.getByTestId('stage-value')).toHaveText('rollEvents');
-});
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+    page.on('requestfailed', (req) => {
+      failedRequests.push(`${req.url()} (${req.failure()?.errorText ?? 'failed'})`);
+    });
 
-test('progresses through a basic turn flow', async ({ page }) => {
-  await page.getByTestId('btn-roll-event').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('drawCard');
+    await page.goto('/');
 
-  await page.getByTestId('btn-draw-card').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('diplomacy');
+    // Map image and all 1,070 hex cells render cleanly
+    const svg = page.getByTestId('board-svg');
+    await expect(svg).toBeVisible();
+    const hexCount = await svg.locator('polygon.hex-cell').count();
+    expect(hexCount).toBe(1070);
 
-  await page.getByTestId('btn-diplomacy').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('siegeResolution');
+    // Only player kingdoms (Hothior + Mivior) have stacks on the map (4 Hothior + 4 Mivior = 8 hexes)
+    const stackCount = await svg.locator('g.counter-stack').count();
+    expect(stackCount).toBe(8);
 
-  await page.getByTestId('btn-resolve-sieges').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('movement');
+    // Clicking Port Lork (9,17) updates the Hex Inspector with castle & individual counters
+    await svg.locator('polygon[data-hex="9,17"]').click();
+    const inspector = page.getByTestId('hex-inspector');
+    await expect(inspector).toContainText('Port Lork');
+    await expect(inspector).toContainText('Royal Castle');
+    await expect(inspector).toContainText('Hothior Monarch');
+    await expect(inspector).toContainText('Port Lork Unit #1');
+    await expect(inspector).toContainText('Port Lork Unit #2');
 
-  await page.getByTestId('btn-to-combat').click();
-  await page.getByTestId('btn-to-combat').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('combat');
-});
+    // Wait if CPU went first in Round 1, then complete Human's turn and verify Round 2 starts
+    await expect(page.getByTestId('advance-stage-btn')).toBeVisible({ timeout: 5000 });
 
-test('movement phase exposes legal destinations and allows moving a selected unit', async ({
-  page,
-}) => {
-  await page.getByTestId('btn-roll-event').click();
-  await page.getByTestId('btn-draw-card').click();
-  await page.getByTestId('btn-diplomacy').click();
-  await page.getByTestId('btn-resolve-sieges').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('movement');
+    // Save before advancing
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByTestId('status-banner')).toContainText('Saved game');
 
-  const unitStacks = page.locator('.board-svg .unit-stack');
-  const unitCount = await unitStacks.count();
-  let moved = false;
+    // Advance through A -> B -> C -> D -> E -> F and End Player Turn
+    for (let i = 0; i < 5; i += 1) {
+      await page.getByTestId('advance-stage-btn').click();
+    }
+    await page.getByTestId('end-turn-btn').click();
 
-  for (let index = 0; index < unitCount; index += 1) {
-    await unitStacks.nth(index).click();
-    const legalDestinations = page.locator(".hex[data-legal-destination='true']");
-    const legalCount = await legalDestinations.count();
-    if (legalCount < 1) continue;
+    // CPU automatically plays its turn and Round advances to 2
+    await expect(page.getByTestId('round-indicator')).toContainText('Round 2 / 20', {
+      timeout: 6000,
+    });
 
-    await legalDestinations.first().click();
-    await expect(page.getByTestId('status-text')).toContainText('Moved');
-    moved = true;
-    break;
-  }
+    // Loading restores Round 1 cleanly
+    await page.getByRole('button', { name: 'Load' }).click();
+    await expect(page.getByTestId('round-indicator')).toContainText('Round 1 / 20');
 
-  expect(moved).toBeTruthy();
-});
-
-test('saves and loads from slot-a', async ({ page }) => {
-  await page.getByTestId('btn-save').click();
-  await expect(page.getByTestId('status-text')).toContainText('Saved');
-
-  await page.getByTestId('btn-load').click();
-  await expect(page.getByTestId('status-text')).toContainText('Loaded');
-});
-
-test('load restores movement stage flow even after advancing to combat', async ({ page }) => {
-  await page.getByTestId('btn-roll-event').click();
-  await page.getByTestId('btn-draw-card').click();
-  await page.getByTestId('btn-diplomacy').click();
-  await page.getByTestId('btn-resolve-sieges').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('movement');
-
-  await page.getByTestId('btn-save').click();
-  await page.getByTestId('btn-to-combat').click();
-  await page.getByTestId('btn-to-combat').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('combat');
-
-  await page.getByTestId('btn-load').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('movement');
-
-  await page.getByTestId('btn-to-combat').click();
-  await page.getByTestId('btn-to-combat').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('combat');
-});
-
-test('to combat requires explicit confirmation when legal moves remain', async ({ page }) => {
-  await page.getByTestId('btn-roll-event').click();
-  await page.getByTestId('btn-draw-card').click();
-  await page.getByTestId('btn-diplomacy').click();
-  await page.getByTestId('btn-resolve-sieges').click();
-
-  await expect(page.getByTestId('stage-value')).toHaveText('movement');
-  await page.getByTestId('btn-to-combat').click();
-  await expect(page.getByTestId('status-text')).toContainText('Legal moves remain');
-  await expect(page.getByTestId('stage-value')).toHaveText('movement');
-  await page.getByTestId('btn-to-combat').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('combat');
-});
-
-test('runs cpu action sequence', async ({ page }) => {
-  await page.getByTestId('btn-run-cpu').click();
-  await expect(page.getByTestId('status-text')).toContainText('CPU executed');
-});
-
-test('trusted slice supports combat declaration and resolution through the UI', async ({
-  page,
-}) => {
-  await page.goto('/');
-  await page.getByTestId('btn-roll-event').click();
-  await page.getByTestId('btn-draw-card').click();
-  await page.getByTestId('btn-diplomacy').click();
-  await page.getByTestId('btn-resolve-sieges').click();
-  await page.getByTestId('btn-to-combat').click();
-  await page.getByTestId('btn-to-combat').click();
-  await expect(page.getByTestId('stage-value')).toHaveText('combat');
-
-  const seeded = await page.evaluate(async () => {
-    const hookWindow = window as Window &
-      typeof globalThis & {
-        seedCombatSkirmish?: () => Promise<boolean>;
-      };
-    return hookWindow.seedCombatSkirmish ? hookWindow.seedCombatSkirmish() : false;
+    expect(consoleErrors).toEqual([]);
+    expect(failedRequests).toEqual([]);
   });
-  expect(seeded).toBeTruthy();
 
-  const attackerHex = page.locator('.hex.is-combat-attacker').first();
-  await expect(attackerHex).toBeVisible();
-  const combatTargets = page.locator(".hex[data-combat-target='true']");
-  await expect(combatTargets.first()).toBeVisible();
+  test('supports starting a New Game as Zorn and deploying Nithmere units', async ({ page }) => {
+    await page.goto('/');
 
-  const firstCombatTarget = await page.evaluate(() => {
-    const hookWindow = window as Window &
-      typeof globalThis & {
-        render_game_to_text?: () => string;
-      };
-    if (!hookWindow.render_game_to_text) return null;
-    const state = JSON.parse(hookWindow.render_game_to_text()) as {
-      combatTargets?: string[];
-    };
-    return state.combatTargets?.[0] ?? null;
+    await page.getByRole('button', { name: 'New Game' }).click();
+    await page.locator('#human-faction').selectOption('zorn');
+    await page.locator('#cpu-faction').selectOption('immer');
+    await page.locator('#game-seed').fill('e2e-zorn-seed');
+    await page.getByRole('button', { name: 'Start Campaign' }).click();
+
+    await expect(page.getByTestId('zorn-deployment-panel')).toBeVisible();
+    await expect(page.getByTestId('zorn-deployment-panel')).toContainText('Placed 0 / 8');
+
+    // Click one highlighted Zorn hex manually, then Auto-Deploy remaining 7
+    const firstHighlighted = page.locator('polygon.hex-cell[data-highlighted="true"]').first();
+    await firstHighlighted.click();
+    await expect(page.getByTestId('zorn-deployment-panel')).toContainText('Placed 1 / 8');
+
+    await page.getByTestId('auto-deploy-zorn-btn').click();
+    await expect(page.getByTestId('zorn-deployment-panel')).toBeHidden();
+    await expect(page.getByTestId('round-indicator')).toContainText('Round 1 / 20');
   });
-  expect(firstCombatTarget).toBeTruthy();
-  await page.locator(`.unit-stack[data-hex-key="${firstCombatTarget}"]`).click();
-  await expect(page.getByTestId('status-text')).toContainText('Combat declared');
-
-  await page.getByTestId('btn-resolve-combat').click();
-  await expect(page.getByTestId('status-text')).not.toContainText('Combat declared');
 });

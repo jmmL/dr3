@@ -1,105 +1,174 @@
-import type { RuntimeGameState } from '@/types';
-import { assertValidRuntimeGameState } from '@/game/runtime-state';
+import type { DomainResult, GameState, ReferenceCatalog } from '@/engine/types';
+import { STATE_SCHEMA_VERSION, fail, ok } from '@/engine/types';
+import { validateStateInvariants } from '@/engine/invariants';
 
-export const SAVE_SCHEMA_VERSION = 2;
-const SAVE_KEY_PREFIX = 'dr3:save:';
+export const SAVE_ENVELOPE_VERSION = 3 as const;
+export const DEFAULT_STORAGE_KEY = 'dr3:v3:save:slot-a';
 
-export interface SaveMetadata {
-  slotId: string;
-  schemaVersion: number;
-  savedAtIso: string;
+export interface SaveEnvelope {
+  readonly envelopeVersion: typeof SAVE_ENVELOPE_VERSION;
+  readonly savedAt: string;
+  readonly state: GameState;
 }
 
-export interface SavedGame {
-  schemaVersion: number;
-  savedAtIso: string;
-  state: RuntimeGameState;
+export function serializeSave(state: GameState, now = new Date()): string {
+  const envelope: SaveEnvelope = {
+    envelopeVersion: SAVE_ENVELOPE_VERSION,
+    savedAt: now.toISOString(),
+    state,
+  };
+  return JSON.stringify(envelope, null, 2);
 }
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
-
-function saveKey(slotId: string): string {
-  return `${SAVE_KEY_PREFIX}${slotId}`;
-}
-
-function assertValidSaveObject(value: unknown): asserts value is SavedGame {
-  if (!value || typeof value !== 'object') {
-    throw new Error('Invalid save payload.');
+export function deserializeSave(
+  rawJson: string,
+  catalog: ReferenceCatalog,
+): DomainResult<GameState> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return fail('Save file is not valid JSON.');
   }
-  const candidate = value as Partial<SavedGame>;
-  if (candidate.schemaVersion !== SAVE_SCHEMA_VERSION) {
-    throw new Error(
-      `Unsupported save schema version ${String(candidate.schemaVersion)}.`,
+
+  if (!parsed || typeof parsed !== 'object') {
+    return fail('Save payload must be a JSON object.');
+  }
+
+  const record = parsed as Record<string, unknown>;
+
+  // Explicit compatibility check for prototype v1/v2 saves
+  if (
+    typeof record.version === 'number' &&
+    record.version < SAVE_ENVELOPE_VERSION &&
+    record.envelopeVersion === undefined
+  ) {
+    return fail(
+      `Unsupported legacy prototype save (v${record.version}). Please start a new game in DR3 v3.`,
     );
   }
-  if (typeof candidate.savedAtIso !== 'string' || !candidate.state) {
-    throw new Error('Malformed save payload.');
+
+  if (record.envelopeVersion !== SAVE_ENVELOPE_VERSION) {
+    return fail(
+      `Unsupported save envelope version: ${String(record.envelopeVersion)} (expected ${SAVE_ENVELOPE_VERSION}).`,
+    );
   }
-  assertValidRuntimeGameState(candidate.state);
+
+  if (!record.state || typeof record.state !== 'object') {
+    return fail('Save envelope is missing game state.');
+  }
+
+  const candidate = record.state as GameState;
+  if (candidate.schemaVersion !== STATE_SCHEMA_VERSION) {
+    return fail(
+      `Incompatible game state schema version: ${String(candidate.schemaVersion)} (expected ${STATE_SCHEMA_VERSION}).`,
+    );
+  }
+
+  // Validate structural presence of core fields before invariant check
+  if (
+    !candidate.rng ||
+    typeof candidate.rng.s0 !== 'number' ||
+    !Array.isArray(candidate.playerIds) ||
+    !Array.isArray(candidate.roundOrder) ||
+    !Array.isArray(candidate.diplomacyDeck) ||
+    !Array.isArray(candidate.diplomacyDiscard) ||
+    !Array.isArray(candidate.unusedPersonalityCardIds) ||
+    !Array.isArray(candidate.pendingDecisions) ||
+    !candidate.players ||
+    !candidate.factions ||
+    !candidate.counters ||
+    !candidate.castles
+  ) {
+    return fail('Save state is malformed or missing required fields.');
+  }
+
+  const invariantErrors = validateStateInvariants(candidate, catalog);
+  if (invariantErrors.length > 0) {
+    return fail(`Save state failed validation: ${invariantErrors[0]}`);
+  }
+
+  return ok(candidate);
 }
 
-export function createSaveSnapshot(state: RuntimeGameState): SavedGame {
-  assertValidRuntimeGameState(state);
+export function saveToLocalStorage(
+  state: GameState,
+  storageKey = DEFAULT_STORAGE_KEY,
+): DomainResult<void> {
+  try {
+    localStorage.setItem(storageKey, serializeSave(state));
+    return ok(undefined);
+  } catch (err) {
+    return fail(`Failed to write save to localStorage: ${String(err)}`);
+  }
+}
+
+export function loadFromLocalStorage(
+  catalog: ReferenceCatalog,
+  storageKey = DEFAULT_STORAGE_KEY,
+): DomainResult<GameState> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) {
+      return fail('No saved game found in this slot.');
+    }
+    return deserializeSave(raw, catalog);
+  } catch (err) {
+    return fail(`Failed to read save from localStorage: ${String(err)}`);
+  }
+}
+
+/**
+ * Safe undo stack: allows undoing reversible player actions, but clears history
+ * whenever RNG is consumed or hidden information (e.g., personality card) is revealed,
+ * preventing undo from being used to re-roll dice or peek at concealed cards.
+ */
+export interface UndoHistory {
+  readonly past: readonly GameState[];
+}
+
+export function createUndoHistory(): UndoHistory {
+  return { past: [] };
+}
+
+function countRevealedPersonalities(state: GameState): number {
+  let count = 0;
+  for (const f of Object.values(state.factions)) {
+    if (f.personalityRevealed) count += 1;
+  }
+  return count;
+}
+
+export function recordUndoTransition(
+  history: UndoHistory,
+  previous: GameState,
+  next: GameState,
+  maxDepth = 50,
+): UndoHistory {
+  const rngAdvanced = next.rng.calls !== previous.rng.calls;
+  const infoRevealed = countRevealedPersonalities(next) > countRevealedPersonalities(previous);
+  const deckChanged = next.diplomacyDeck.length !== previous.diplomacyDeck.length;
+
+  if (rngAdvanced || infoRevealed || deckChanged) {
+    return { past: [] };
+  }
+
+  const nextPast = [...history.past, previous];
+  if (nextPast.length > maxDepth) {
+    return { past: nextPast.slice(nextPast.length - maxDepth) };
+  }
+  return { past: nextPast };
+}
+
+export function popUndo(
+  history: UndoHistory,
+): { readonly state: GameState; readonly history: UndoHistory } | null {
+  if (history.past.length === 0) {
+    return null;
+  }
+  const state = history.past[history.past.length - 1]!;
   return {
-    schemaVersion: SAVE_SCHEMA_VERSION,
-    savedAtIso: new Date().toISOString(),
-    state: structuredClone(state),
+    state,
+    history: { past: history.past.slice(0, -1) },
   };
-}
-
-export function saveGame(
-  slotId: string,
-  state: RuntimeGameState,
-  storage: StorageLike = localStorage,
-): SavedGame {
-  const snapshot = createSaveSnapshot(state);
-  storage.setItem(saveKey(slotId), JSON.stringify(snapshot));
-  return snapshot;
-}
-
-export function loadGame(
-  slotId: string,
-  storage: StorageLike = localStorage,
-): SavedGame | null {
-  const raw = storage.getItem(saveKey(slotId));
-  if (!raw) return null;
-
-  const parsed = JSON.parse(raw) as unknown;
-  assertValidSaveObject(parsed);
-  return structuredClone(parsed);
-}
-
-export function deleteSave(slotId: string, storage: StorageLike = localStorage): void {
-  storage.removeItem(saveKey(slotId));
-}
-
-export function exportSave(snapshot: SavedGame): string {
-  return JSON.stringify(snapshot, null, 2);
-}
-
-export function importSave(payload: string): SavedGame {
-  const parsed = JSON.parse(payload) as unknown;
-  assertValidSaveObject(parsed);
-  return structuredClone(parsed);
-}
-
-export function listSaveMetadata(
-  slotIds: string[],
-  storage: StorageLike = localStorage,
-): SaveMetadata[] {
-  const metadata: SaveMetadata[] = [];
-  for (const slotId of slotIds) {
-    const saved = loadGame(slotId, storage);
-    if (!saved) continue;
-    metadata.push({
-      slotId,
-      schemaVersion: saved.schemaVersion,
-      savedAtIso: saved.savedAtIso,
-    });
-  }
-  return metadata;
 }
