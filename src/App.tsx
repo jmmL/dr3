@@ -8,6 +8,7 @@ import { HUMAN_PLAYER_ID, useGameSession } from '@/ui/useGameSession';
 export const App: React.FC = () => {
   const session = useGameSession();
   const [showNewGame, setShowNewGame] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleImportFile: React.ChangeEventHandler<HTMLInputElement> = (event) => {
@@ -28,6 +29,8 @@ export const App: React.FC = () => {
         catalog={session.catalog}
         canUndo={session.canUndo}
         cpuThinking={session.isCpuTurn}
+        drawerOpen={drawerOpen}
+        onToggleDrawer={() => setDrawerOpen((o) => !o)}
         onUndo={session.undo}
         onSave={session.save}
         onLoad={session.load}
@@ -36,32 +39,36 @@ export const App: React.FC = () => {
         onOpenNewGame={() => setShowNewGame(true)}
       />
 
-      <main className="workspace-grid">
+      <main className={`workspace ${drawerOpen ? 'workspace--with-drawer' : 'workspace--full-map'}`}>
         <HexBoard
           view={session.view}
           catalog={session.catalog}
           selectedHex={session.selectedHex}
+          focusHex={session.focusHex}
+          reachableDestinations={session.reachableDestinations}
           highlightedHexCosts={session.highlightedHexCosts}
           attackableHexKeys={session.attackableHexKeys}
           onSelectHex={session.handleSelectHex}
         />
-        <Sidebar
-          view={session.view}
-          catalog={session.catalog}
-          humanPlayerId={HUMAN_PLAYER_ID}
-          selectedHex={session.selectedHex}
-          selectedCounterIds={session.selectedCounterIds}
-          statusMessage={session.statusMessage}
-          isHumanTurn={session.isHumanTurn}
-          eligibleSiegeCastles={session.eligibleSiegeCastles}
-          eligibleRegularReplacements={session.eligibleRegularReplacements}
-          eligibleMercenaryReserves={session.eligibleMercenaryReserves}
-          friendlyCastleHexes={session.friendlyCastleHexes}
-          friendlyPortHexes={session.friendlyPortHexes}
-          onToggleCounterSelection={session.toggleCounterSelection}
-          onSelectAllInHex={(ids) => session.setSelectedCounterIds([...ids])}
-          onDispatch={session.dispatchAction}
-        />
+        {drawerOpen && (
+          <Sidebar
+            view={session.view}
+            catalog={session.catalog}
+            humanPlayerId={HUMAN_PLAYER_ID}
+            selectedHex={session.selectedHex}
+            selectedCounterIds={session.selectedCounterIds}
+            statusMessage={session.statusMessage}
+            isHumanTurn={session.isHumanTurn}
+            eligibleSiegeCastles={session.eligibleSiegeCastles}
+            eligibleRegularReplacements={session.eligibleRegularReplacements}
+            eligibleMercenaryReserves={session.eligibleMercenaryReserves}
+            friendlyCastleHexes={session.friendlyCastleHexes}
+            friendlyPortHexes={session.friendlyPortHexes}
+            onToggleCounterSelection={session.toggleCounterSelection}
+            onSelectAllInHex={(ids) => session.setSelectedCounterIds([...ids])}
+            onDispatch={session.dispatchAction}
+          />
+        )}
       </main>
 
       <input
