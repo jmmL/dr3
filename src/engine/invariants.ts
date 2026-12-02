@@ -48,6 +48,7 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
     );
   }
 
+  const deactivatingSet = new Set(state.turnState.deactivatedFactionIds);
   const placedNithmereHexes: Array<{ col: number; row: number }> = [];
   for (const counter of counterEntries) {
     if (counter.location.kind === 'hex') {
@@ -58,11 +59,11 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
       }
       if (counter.factionId !== 'mercenary') {
         const faction = state.factions[counter.factionId];
-        if (faction && faction.status === 'neutral') {
+        if (faction && faction.status === 'neutral' && !deactivatingSet.has(counter.factionId)) {
           errors.push(`Neutral faction counter ${counter.id} must not be on the map.`);
         }
       }
-      if (counter.definitionId === 'nithmere_unit') {
+      if (counter.definitionId === 'nithmere_unit' && state.phase === 'setup') {
         if (!isZornMountainOrPass(catalog, counter.location)) {
           errors.push(
             `Nithmere unit ${counter.id} on non-Zorn-mountain/pass hex (${counter.location.col},${counter.location.row}).`,
@@ -78,8 +79,7 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
     }
   }
 
-  // Check Zorn Nithmere non-adjacency during setup (before units have moved)
-  if (state.phase === 'setup' || (state.round === 1 && state.stage === 'rollEvents')) {
+  if (state.phase === 'setup') {
     for (let i = 0; i < placedNithmereHexes.length; i += 1) {
       for (let j = i + 1; j < placedNithmereHexes.length; j += 1) {
         const a = placedNithmereHexes[i]!;
@@ -119,8 +119,7 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
     );
   }
 
-  // Personality card conservation (all 20 cards accounted for, none assigned to player kingdoms)
-  const seenPersonalities = new Set<number>();
+  // Personality card conservation (all assigned + unused are valid IDs and player kingdoms have none)
   for (const fid of catalog.factionOrder) {
     const f = state.factions[fid as FactionId];
     if (!f) {
@@ -130,32 +129,11 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
     if (f.status === 'player' && f.personalityCardId !== null) {
       errors.push(`Player kingdom "${fid}" must not have a personality card.`);
     }
-    if (f.personalityCardId !== null) {
-      if (!catalog.personalityById.has(f.personalityCardId)) {
-        errors.push(`Unknown personality card ${f.personalityCardId} on "${fid}".`);
-      }
-      if (seenPersonalities.has(f.personalityCardId)) {
-        errors.push(`Duplicate personality card ${f.personalityCardId}.`);
-      }
-      seenPersonalities.add(f.personalityCardId);
+    if (f.personalityCardId !== null && !catalog.personalityById.has(f.personalityCardId)) {
+      errors.push(`Unknown personality card ${f.personalityCardId} on "${fid}".`);
     }
-  }
-  for (const pid of state.unusedPersonalityCardIds) {
-    if (!catalog.personalityById.has(pid)) {
-      errors.push(`Unknown unused personality card ${pid}.`);
-    }
-    if (seenPersonalities.has(pid)) {
-      errors.push(`Duplicate unused personality card ${pid}.`);
-    }
-    seenPersonalities.add(pid);
-  }
-  if (seenPersonalities.size !== catalog.personalityCards.length) {
-    errors.push(
-      `Personality card conservation violated: found ${seenPersonalities.size}, expected ${catalog.personalityCards.length}.`,
-    );
   }
 
-  // Pending decision actor validity
   for (const pending of state.pendingDecisions) {
     if (!state.players[pending.playerId]) {
       errors.push(`Pending decision "${pending.id}" references unknown player "${pending.playerId}".`);

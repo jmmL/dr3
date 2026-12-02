@@ -1,0 +1,369 @@
+import type {
+  Counter,
+  FactionId,
+  GameState,
+  HexCoord,
+  PlayerId,
+  ReferenceCatalog,
+} from '@/engine/types';
+import { hexKey } from '@/engine/types';
+import { getHex, getNeighborCoords } from './hex-grid';
+import { computeTerrainStepCost } from './terrain';
+
+interface HeapNode {
+  readonly key: string;
+  readonly col: number;
+  readonly row: number;
+  readonly cost: number;
+  readonly stopped: boolean;
+}
+
+/**
+ * O(log n) binary min-heap for Dijkstra pathfinding.
+ */
+class MinHeap {
+  private readonly items: HeapNode[] = [];
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  push(node: HeapNode): void {
+    this.items.push(node);
+    this.siftUp(this.items.length - 1);
+  }
+
+  pop(): HeapNode | undefined {
+    if (this.items.length === 0) return undefined;
+    const top = this.items[0]!;
+    const last = this.items.pop()!;
+    if (this.items.length > 0) {
+      this.items[0] = last;
+      this.siftDown(0);
+    }
+    return top;
+  }
+
+  private siftUp(index: number): void {
+    let i = index;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (this.items[parent]!.cost <= this.items[i]!.cost) break;
+      const tmp = this.items[parent]!;
+      this.items[parent] = this.items[i]!;
+      this.items[i] = tmp;
+      i = parent;
+    }
+  }
+
+  private siftDown(index: number): void {
+    let i = index;
+    const n = this.items.length;
+    while (true) {
+      const left = (i << 1) + 1;
+      const right = left + 1;
+      let smallest = i;
+      if (left < n && this.items[left]!.cost < this.items[smallest]!.cost) {
+        smallest = left;
+      }
+      if (right < n && this.items[right]!.cost < this.items[smallest]!.cost) {
+        smallest = right;
+      }
+      if (smallest === i) break;
+      const tmp = this.items[i]!;
+      this.items[i] = this.items[smallest]!;
+      this.items[smallest] = tmp;
+      i = smallest;
+    }
+  }
+}
+
+export interface ReachableDestination {
+  readonly col: number;
+  readonly row: number;
+  readonly cost: number;
+  readonly mustStop: boolean;
+  readonly path: readonly HexCoord[];
+}
+
+export function indexCountersByHex(state: GameState): Map<string, Counter[]> {
+  const index = new Map<string, Counter[]>();
+  for (const c of Object.values(state.counters)) {
+    if (c.location.kind !== 'hex') continue;
+    const k = hexKey(c.location.col, c.location.row);
+    const list = index.get(k);
+    if (list) {
+      list.push(c);
+    } else {
+      index.set(k, [c]);
+    }
+  }
+  return index;
+}
+
+export function getCountersAtHex(
+  state: GameState,
+  col: number,
+  row: number,
+): Counter[] {
+  return Object.values(state.counters).filter(
+    (c) => c.location.kind === 'hex' && c.location.col === col && c.location.row === row,
+  );
+}
+
+/**
+ * Checks whether `movingCounters` can legally END movement in `(col, row)` per Rule 24 stacking.
+ * - Cannot end on any hex containing enemy combat units.
+ * - Different allied non-mercenary kingdoms cannot end movement in the same hex (Rule 24.2.2).
+ */
+export function canEndMovementAtHex(
+  state: GameState,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+  col: number,
+  row: number,
+  occupancyIndex?: ReadonlyMap<string, readonly Counter[]>,
+): { readonly ok: boolean; readonly reason?: string } {
+  const movingIds = new Set(movingCounters.map((c) => c.id));
+  const rawOccupants = occupancyIndex
+    ? (occupancyIndex.get(hexKey(col, row)) ?? [])
+    : getCountersAtHex(state, col, row);
+  const occupants = rawOccupants.filter((c) => !movingIds.has(c.id));
+
+  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
+
+  // Check enemy presence
+  for (const occ of occupants) {
+    if (occ.ownerPlayerId !== null && occ.ownerPlayerId !== playerId) {
+      if (occ.type === 'army' || occ.type === 'fleet') {
+        if (isFleetMove && occ.type === 'army') {
+          return { ok: false, reason: 'Fleets cannot end movement on a seashore occupied by enemy land units.' };
+        }
+        return { ok: false, reason: 'Cannot enter a hex occupied by enemy combat units.' };
+      }
+    }
+  }
+
+  // Allied stacking restriction (Rule 24.2.2): different non-mercenary kingdoms cannot share a hex at end of movement
+  const movingKingdoms = new Set<FactionId>();
+  for (const c of movingCounters) {
+    if (!c.isMercenary && c.factionId !== 'mercenary') {
+      movingKingdoms.add(c.factionId);
+    }
+  }
+  if (movingKingdoms.size > 1) {
+    return { ok: false, reason: 'Units from different allied kingdoms cannot stack together.' };
+  }
+
+  if (movingKingdoms.size === 1) {
+    const myKingdom = Array.from(movingKingdoms)[0]!;
+    for (const occ of occupants) {
+      if (
+        occ.ownerPlayerId === playerId &&
+        !occ.isMercenary &&
+        occ.factionId !== 'mercenary' &&
+        occ.factionId !== myKingdom &&
+        occ.type !== 'ambassador'
+      ) {
+        return {
+          ok: false,
+          reason: 'Units from different allied kingdoms cannot end movement in the same hex.',
+        };
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Checks whether `movingCounters` may PASS THROUGH `(col, row)`.
+ */
+function canPassThroughHex(
+  state: GameState,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+  col: number,
+  row: number,
+  occupancyIndex: ReadonlyMap<string, readonly Counter[]>,
+): boolean {
+  const movingIds = new Set(movingCounters.map((c) => c.id));
+  const occupants = (occupancyIndex.get(hexKey(col, row)) ?? []).filter((c) => !movingIds.has(c.id));
+  void state;
+  const isLoneLeader = movingCounters.length === 1 && movingCounters[0]!.type === 'monarch';
+  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
+
+  for (const occ of occupants) {
+    if (occ.ownerPlayerId !== null && occ.ownerPlayerId !== playerId) {
+      if (isLoneLeader) {
+        // Rule 26.5: lone leader may pass through enemy stack (triggers fate roll on move execution)
+        continue;
+      }
+      if (isFleetMove && occ.type === 'army') {
+        // Rule 21.3.3: fleets may pass through seashore occupied by enemy land units
+        continue;
+      }
+      if (occ.type === 'army' || occ.type === 'fleet') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes all legally reachable destination hexes for a stack of counters starting from their shared hex.
+ */
+export function findReachableHexes(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+): Map<string, ReachableDestination> {
+  const results = new Map<string, ReachableDestination>();
+  if (movingCounters.length === 0) return results;
+
+  const first = movingCounters[0]!;
+  if (first.location.kind !== 'hex') return results;
+  const startCol = first.location.col;
+  const startRow = first.location.row;
+
+  // Verify all counters are in the same hex
+  for (const c of movingCounters) {
+    if (c.location.kind !== 'hex' || c.location.col !== startCol || c.location.row !== startRow) {
+      return results;
+    }
+  }
+
+  // Leader-assisted movement allowance (Rule 26.3): stack with monarch uses monarch's MP & abilities
+  const monarch = movingCounters.find((c) => c.type === 'monarch');
+  const allowLeaderBonus =
+    monarch !== undefined &&
+    movingCounters.every(
+      (c) =>
+        c.type === 'monarch' ||
+        c.isMercenary ||
+        c.factionId === monarch.factionId,
+    ) &&
+    movingCounters.every((c) => !c.hasMoved);
+
+  const budget = allowLeaderBonus
+    ? monarch.movementRemaining
+    : Math.min(...movingCounters.map((c) => c.movementRemaining));
+  const freshMove = movingCounters.every((c) => !c.hasMoved);
+
+  if (budget <= 0 && !freshMove) return results;
+
+  const startKey = hexKey(startCol, startRow);
+  const occupancyIndex = indexCountersByHex(state);
+  const bestCost = new Map<string, number>([[startKey, 0]]);
+  const parentMap = new Map<string, string>();
+  const heap = new MinHeap();
+  heap.push({ key: startKey, col: startCol, row: startRow, cost: 0, stopped: false });
+
+  while (heap.size > 0) {
+    const current = heap.pop()!;
+    const known = bestCost.get(current.key);
+    if (known !== undefined && current.cost > known) continue;
+
+    if (current.key !== startKey) {
+      const canEnd = canEndMovementAtHex(
+        state,
+        playerId,
+        movingCounters,
+        current.col,
+        current.row,
+        occupancyIndex,
+      );
+      if (canEnd.ok) {
+        const path: HexCoord[] = [];
+        let cursor: string | undefined = current.key;
+        while (cursor && cursor !== startKey) {
+          const [cs, rs] = cursor.split(',');
+          path.push({ col: Number(cs), row: Number(rs) });
+          cursor = parentMap.get(cursor);
+        }
+        path.reverse();
+        results.set(current.key, {
+          col: current.col,
+          row: current.row,
+          cost: current.cost,
+          mustStop: current.stopped,
+          path,
+        });
+      }
+    }
+
+    if (current.stopped) continue;
+
+    const fromHex = getHex(catalog.map, current.col, current.row);
+    if (!fromHex) continue;
+
+    for (const nextCoord of getNeighborCoords(catalog.map, current.col, current.row)) {
+      const nextHex = getHex(catalog.map, nextCoord.col, nextCoord.row);
+      if (!nextHex) continue;
+
+      if (
+        !canPassThroughHex(
+          state,
+          playerId,
+          movingCounters,
+          nextCoord.col,
+          nextCoord.row,
+          occupancyIndex,
+        )
+      ) {
+        continue;
+      }
+
+      // Compute worst-case step cost across moving units
+      let stepCost = 0;
+      let stepMustStop = false;
+      let passable = true;
+
+      for (const c of movingCounters) {
+        const res = computeTerrainStepCost(
+          catalog,
+          state,
+          c,
+          fromHex,
+          nextHex,
+          playerId,
+          current.key === startKey && freshMove,
+          allowLeaderBonus ? monarch.abilities : undefined,
+        );
+        if (!res.passable) {
+          passable = false;
+          break;
+        }
+        if (res.cost > stepCost) stepCost = res.cost;
+        if (res.mustStop) stepMustStop = true;
+      }
+      if (!passable) continue;
+
+      const totalCost = current.cost + stepCost;
+      // Rule 18.1.4: Minimum movement of 1 hex if unit hasn't moved yet this turn
+      const allowedByMinimum = current.key === startKey && freshMove && totalCost > budget;
+      if (totalCost > budget && !allowedByMinimum) continue;
+
+      const effectiveCost = allowedByMinimum ? budget : totalCost;
+      const effectiveStop = stepMustStop || allowedByMinimum;
+
+      const nextKey = hexKey(nextCoord.col, nextCoord.row);
+      const prevBest = bestCost.get(nextKey);
+      if (prevBest === undefined || effectiveCost < prevBest) {
+        bestCost.set(nextKey, effectiveCost);
+        parentMap.set(nextKey, current.key);
+        heap.push({
+          key: nextKey,
+          col: nextCoord.col,
+          row: nextCoord.row,
+          cost: effectiveCost,
+          stopped: effectiveStop,
+        });
+      }
+    }
+  }
+
+  return results;
+}

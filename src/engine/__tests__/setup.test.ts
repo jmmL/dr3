@@ -110,8 +110,11 @@ describe('Basic Game Setup (Rules 1, 3, 4, 13, 30, 31)', () => {
     assertStateInvariants(state, catalog);
     expect(state.phase).toBe('setup');
     expect(state.pendingDecisions).toHaveLength(1);
-    expect(state.pendingDecisions[0]?.kind).toBe('zorn_deployment');
-    expect(state.pendingDecisions[0]?.counterIds).toHaveLength(8);
+    const zornDecision = state.pendingDecisions[0];
+    expect(zornDecision?.kind).toBe('zorn_deployment');
+    if (zornDecision?.kind === 'zorn_deployment') {
+      expect(zornDecision.counterIds).toHaveLength(8);
+    }
 
     // Non-Zorn hex rejected without side effects
     const badHex = applyAction(

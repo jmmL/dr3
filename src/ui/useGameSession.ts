@@ -1,0 +1,373 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { loadReferenceCatalog } from '@/data/load-refs';
+import { createInitialGameState } from '@/engine/rules/setup';
+import { applyAction } from '@/engine/reduce';
+import { getPlayerView } from '@/engine/view';
+import { getActivePlayerId } from '@/engine/rules/turns';
+import {
+  computeRemainingZornHexes,
+  listLegalZornPlacementHexes,
+} from '@/engine/rules/deployment';
+import {
+  listEligibleMercenaryReserves,
+  listEligibleRegularReplacements,
+  listFriendlyMercenaryPlacementHexes,
+} from '@/engine/rules/events';
+import { findReachableHexes, getCountersAtHex } from '@/engine/map/pathfinding';
+import { canCounterMoveThisTurn } from '@/engine/rules/movement';
+import { evaluateSiegeRequirements } from '@/engine/rules/siege';
+import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
+import { getHex, getNeighborCoords } from '@/engine/map/hex-grid';
+import { isPureWaterHex, isSeaAccessibleHex } from '@/engine/map/terrain';
+import { pickCpuActionFromState } from '@/ai/cpu-driver';
+import {
+  createUndoHistory,
+  deserializeSave,
+  loadFromLocalStorage,
+  popUndo,
+  recordUndoTransition,
+  saveToLocalStorage,
+  serializeSave,
+} from '@/persistence/save-load';
+import type { Counter, CounterId, FactionId, GameAction, GameState, HexCoord } from '@/engine/types';
+import { hexKey } from '@/engine/types';
+
+export const HUMAN_PLAYER_ID = 'p0';
+export const CPU_PLAYER_ID = 'p1';
+
+function buildInitialState(
+  humanFaction: FactionId | undefined = 'hothior',
+  cpuFaction: FactionId | undefined = 'mivior',
+  seed = 'dr3-default-seed',
+): GameState {
+  const catalog = loadReferenceCatalog();
+  const result = createInitialGameState(
+    {
+      seed,
+      players: [
+        { id: HUMAN_PLAYER_ID, name: 'You', isCpu: false, homeFactionId: humanFaction },
+        { id: CPU_PLAYER_ID, name: 'CPU', isCpu: true, homeFactionId: cpuFaction },
+      ],
+    },
+    catalog,
+  );
+  if (!result.ok) {
+    throw new Error(result.reason);
+  }
+  return result.value;
+}
+
+declare global {
+  interface Window {
+    __DR3_DEBUG__?: {
+      getState: () => GameState;
+      getPlayerView: () => ReturnType<typeof getPlayerView>;
+    };
+  }
+}
+
+export function useGameSession() {
+  const catalog = useMemo(() => loadReferenceCatalog(), []);
+  const [state, setState] = useState<GameState>(() => buildInitialState());
+  const [undoHistory, setUndoHistory] = useState(() => createUndoHistory());
+  const [selectedHex, setSelectedHex] = useState<HexCoord | null>(null);
+  const [selectedCounterIds, setSelectedCounterIds] = useState<CounterId[]>([]);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const view = useMemo(() => getPlayerView(state, HUMAN_PLAYER_ID), [state]);
+  const activePlayerId = getActivePlayerId(state);
+  const activePlayer = activePlayerId ? state.players[activePlayerId] : null;
+  const isHumanTurn = activePlayerId === HUMAN_PLAYER_ID;
+  const isCpuTurn = Boolean(activePlayer?.isCpu && state.phase !== 'gameover');
+
+  useEffect(() => {
+    window.__DR3_DEBUG__ = {
+      getState: () => state,
+      getPlayerView: () => view,
+    };
+    return () => {
+      delete window.__DR3_DEBUG__;
+    };
+  }, [state, view]);
+
+  const dispatchAction = useCallback(
+    (action: GameAction, trackUndo: boolean) => {
+      setState((prev) => {
+        const result = applyAction(prev, action, catalog);
+        if (!result.ok) {
+          setStatusMessage(result.reason);
+          return prev;
+        }
+        setStatusMessage(null);
+        if (trackUndo) {
+          setUndoHistory((hist) => recordUndoTransition(hist, prev, result.value));
+        } else {
+          setUndoHistory(createUndoHistory());
+        }
+        return result.value;
+      });
+    },
+    [catalog],
+  );
+
+  useEffect(() => {
+    if (!isCpuTurn || !activePlayerId) return;
+    const timer = window.setTimeout(() => {
+      const action = pickCpuActionFromState(state, activePlayerId, catalog);
+      if (action) {
+        dispatchAction(action, false);
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [isCpuTurn, activePlayerId, state, catalog, dispatchAction]);
+
+  useEffect(() => {
+    setSelectedCounterIds([]);
+  }, [state.stage, state.round, activePlayerId]);
+
+  const reachableMap = useMemo(() => {
+    if (!isHumanTurn || state.stage !== 'movement' || state.pendingDecisions.length > 0) {
+      return new Map<string, number>();
+    }
+    const counters = selectedCounterIds
+      .map((id) => state.counters[id])
+      .filter((c): c is Counter => Boolean(c && canCounterMoveThisTurn(state, c, HUMAN_PLAYER_ID).ok));
+    if (counters.length === 0) return new Map<string, number>();
+    const hasFleet = counters.some((c) => c.type === 'fleet');
+    const hasLand = counters.some((c) => c.type !== 'fleet');
+    if (hasFleet && hasLand) return new Map<string, number>();
+
+    const found = findReachableHexes(state, catalog, HUMAN_PLAYER_ID, counters);
+    const out = new Map<string, number>();
+    for (const [k, dest] of found.entries()) {
+      out.set(k, dest.cost);
+    }
+    return out;
+  }, [isHumanTurn, state, selectedCounterIds, catalog]);
+
+  const highlightedHexCosts = useMemo(() => {
+    const map = new Map<string, number | null>();
+    const pending = view.pendingDecision;
+    if (pending?.kind === 'zorn_deployment' && pending.playerId === HUMAN_PLAYER_ID) {
+      const remaining = pending.counterIds.length - pending.placedHexes.length;
+      const legal = listLegalZornPlacementHexes(catalog, pending.placedHexes).filter((coord) => {
+        if (remaining <= 1) return true;
+        return computeRemainingZornHexes(catalog, [...pending.placedHexes, coord], remaining - 1) !== null;
+      });
+      for (const coord of legal) map.set(hexKey(coord.col, coord.row), null);
+      return map;
+    }
+    if (pending?.kind === 'combat_retreat_choice' && pending.playerId === HUMAN_PLAYER_ID) {
+      for (const coord of pending.legalDestinations) map.set(hexKey(coord.col, coord.row), null);
+      return map;
+    }
+    for (const [k, cost] of reachableMap.entries()) map.set(k, cost);
+    return map;
+  }, [view.pendingDecision, reachableMap, catalog]);
+
+  const attackableHexKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (
+      !isHumanTurn ||
+      state.stage !== 'combat' ||
+      state.turnState.declarationsClosed ||
+      state.pendingDecisions.length > 0 ||
+      selectedCounterIds.length === 0
+    ) {
+      return keys;
+    }
+    const attackers = selectedCounterIds
+      .map((id) => state.counters[id])
+      .filter((c): c is Counter => Boolean(c && isCounterEligibleToAttack(state, c, HUMAN_PLAYER_ID).ok));
+    if (!attackers.some((c) => c.type === 'army' || c.type === 'fleet')) return keys;
+    const origin = attackers[0]!.location;
+    if (origin.kind !== 'hex') return keys;
+
+    for (const nb of getNeighborCoords(catalog.map, origin.col, origin.row)) {
+      const k = hexKey(nb.col, nb.row);
+      if (state.turnState.attackedHexKeys.includes(k)) continue;
+      if (getOutsideEnemyCombatUnits(state, HUMAN_PLAYER_ID, nb).length === 0) continue;
+      const nbHex = getHex(catalog.map, nb.col, nb.row);
+      if (!nbHex) continue;
+      const valid = attackers.every((a) => {
+        if (a.type === 'army' && isPureWaterHex(nbHex)) return false;
+        if (a.type === 'fleet' && !isSeaAccessibleHex(nbHex, state, HUMAN_PLAYER_ID)) return false;
+        return true;
+      });
+      if (valid) keys.add(k);
+    }
+    return keys;
+  }, [isHumanTurn, state, selectedCounterIds, catalog]);
+
+  const handleSelectHex = useCallback(
+    (coord: HexCoord) => {
+      const clickedKey = hexKey(coord.col, coord.row);
+      const pending = state.pendingDecisions[0];
+
+      if (pending?.kind === 'zorn_deployment' && pending.playerId === HUMAN_PLAYER_ID) {
+        setSelectedHex(coord);
+        dispatchAction(
+          { type: 'placeZornUnit', playerId: HUMAN_PLAYER_ID, col: coord.col, row: coord.row },
+          true,
+        );
+        return;
+      }
+
+      if (
+        isHumanTurn &&
+        state.stage === 'movement' &&
+        selectedCounterIds.length > 0 &&
+        reachableMap.has(clickedKey)
+      ) {
+        dispatchAction(
+          {
+            type: 'moveCounters',
+            playerId: HUMAN_PLAYER_ID,
+            counterIds: selectedCounterIds,
+            to: coord,
+          },
+          true,
+        );
+        setSelectedHex(coord);
+        setSelectedCounterIds([]);
+        return;
+      }
+
+      if (
+        isHumanTurn &&
+        state.stage === 'combat' &&
+        !state.turnState.declarationsClosed &&
+        selectedCounterIds.length > 0 &&
+        attackableHexKeys.has(clickedKey)
+      ) {
+        dispatchAction(
+          {
+            type: 'declareAttack',
+            playerId: HUMAN_PLAYER_ID,
+            attackerCounterIds: selectedCounterIds,
+            targetHex: coord,
+          },
+          true,
+        );
+        setSelectedCounterIds([]);
+        setSelectedHex(coord);
+        return;
+      }
+
+      setSelectedHex(coord);
+      if (isHumanTurn && (state.stage === 'movement' || state.stage === 'combat')) {
+        const mine = getCountersAtHex(state, coord.col, coord.row).filter(
+          (c) => c.ownerPlayerId === HUMAN_PLAYER_ID && c.type !== 'ambassador',
+        );
+        const landMine = mine.filter((c) => c.type !== 'fleet');
+        const fleetMine = mine.filter((c) => c.type === 'fleet');
+        const autoPick = landMine.length > 0 ? landMine : fleetMine;
+        setSelectedCounterIds(autoPick.map((c) => c.id));
+      }
+    },
+    [state, isHumanTurn, selectedCounterIds, reachableMap, attackableHexKeys, dispatchAction],
+  );
+
+  const eligibleSiegeCastles = useMemo(() => {
+    if (!isHumanTurn || state.stage !== 'movement') return [];
+    return Object.values(state.castles)
+      .filter(
+        (cas) =>
+          !cas.plundered &&
+          cas.controlledByPlayerId !== HUMAN_PLAYER_ID &&
+          !state.activeSieges[cas.id] &&
+          evaluateSiegeRequirements(state, catalog, HUMAN_PLAYER_ID, cas.id).ok,
+      )
+      .map((cas) => cas.id);
+  }, [isHumanTurn, state, catalog]);
+
+  const startNewGame = (opts: { humanFaction?: FactionId; cpuFaction?: FactionId; seed: string }) => {
+    setState(buildInitialState(opts.humanFaction, opts.cpuFaction, opts.seed));
+    setUndoHistory(createUndoHistory());
+    setSelectedHex(null);
+    setSelectedCounterIds([]);
+    setStatusMessage('Started new campaign.');
+  };
+
+  const undo = () => {
+    const popped = popUndo(undoHistory);
+    if (!popped) return;
+    setState(popped.state);
+    setUndoHistory(popped.history);
+    setSelectedCounterIds([]);
+    setStatusMessage('Undid last action.');
+  };
+
+  const save = () => {
+    const res = saveToLocalStorage(state);
+    setStatusMessage(res.ok ? 'Saved game to Slot A.' : res.reason);
+  };
+
+  const load = () => {
+    const res = loadFromLocalStorage(catalog);
+    if (!res.ok) {
+      setStatusMessage(res.reason);
+      return;
+    }
+    setState(res.value);
+    setUndoHistory(createUndoHistory());
+    setSelectedCounterIds([]);
+    setStatusMessage('Loaded game from Slot A.');
+  };
+
+  const exportJson = () => {
+    const json = serializeSave(state);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `dr3-round-${state.round}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setStatusMessage('Exported save file.');
+  };
+
+  const importJson = (text: string) => {
+    const res = deserializeSave(text, catalog);
+    if (!res.ok) {
+      setStatusMessage(res.reason);
+      return;
+    }
+    setState(res.value);
+    setUndoHistory(createUndoHistory());
+    setSelectedCounterIds([]);
+    setStatusMessage('Imported save file.');
+  };
+
+  return {
+    catalog,
+    state,
+    view,
+    isHumanTurn,
+    isCpuTurn,
+    canUndo: undoHistory.past.length > 0 && isHumanTurn,
+    selectedHex,
+    selectedCounterIds,
+    statusMessage,
+    highlightedHexCosts,
+    attackableHexKeys,
+    eligibleSiegeCastles,
+    eligibleRegularReplacements: listEligibleRegularReplacements(state, HUMAN_PLAYER_ID),
+    eligibleMercenaryReserves: listEligibleMercenaryReserves(state, HUMAN_PLAYER_ID),
+    friendlyCastleHexes: listFriendlyMercenaryPlacementHexes(state, HUMAN_PLAYER_ID, false),
+    friendlyPortHexes: listFriendlyMercenaryPlacementHexes(state, HUMAN_PLAYER_ID, true),
+    dispatchAction,
+    handleSelectHex,
+    toggleCounterSelection: (cid: CounterId) =>
+      setSelectedCounterIds((prev) =>
+        prev.includes(cid) ? prev.filter((id) => id !== cid) : [...prev, cid],
+      ),
+    setSelectedCounterIds,
+    startNewGame,
+    undo,
+    save,
+    load,
+    exportJson,
+    importJson,
+  };
+}

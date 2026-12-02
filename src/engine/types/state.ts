@@ -49,6 +49,9 @@ export interface Counter {
   readonly hasMoved: boolean;
   readonly hasAttacked: boolean;
   readonly hasRetreated: boolean;
+  readonly usedLeaderBonus: boolean;
+  readonly transportedThisTurn: boolean;
+  readonly madeSiegeAttackThisTurn: boolean;
   readonly cannotActUntilRound: number | null;
 }
 
@@ -75,7 +78,11 @@ export interface FactionState {
   readonly personalityRevealed: boolean;
   readonly diplomaticPenalties: Readonly<Record<PlayerId, number>>;
   readonly banishedUntilRound: Readonly<Record<PlayerId, number>>;
+  readonly permanentlyBanishedPlayerIds: readonly PlayerId[];
   readonly ambassadorRecoveryRound: number | null;
+  readonly confusionUntilRound: number | null;
+  readonly blackmailedByPlayerId: PlayerId | null;
+  readonly curedByPlayerId: PlayerId | null;
 }
 
 export interface PlayerState {
@@ -87,16 +94,105 @@ export interface PlayerState {
   readonly victoryPoints: number;
   readonly eliminated: boolean;
   readonly usedAssassination: boolean;
+  readonly duelledPlayerIds: readonly PlayerId[];
 }
 
-export type PendingDecision = {
+export interface SiegeState {
+  readonly castleId: CastleId;
+  readonly besiegerPlayerId: PlayerId;
+  readonly declaredRound: number;
+}
+
+export interface DeclaredAttack {
   readonly id: string;
-  readonly kind: 'zorn_deployment';
-  readonly playerId: PlayerId;
-  readonly counterIds: readonly CounterId[];
-  readonly placedHexes: readonly HexCoord[];
-  readonly ruleRef: string;
-};
+  readonly attackerPlayerId: PlayerId;
+  readonly defenderPlayerId: PlayerId;
+  readonly attackerCounterIds: readonly CounterId[];
+  readonly targetHex: HexCoord;
+  readonly resolved: boolean;
+}
+
+export interface LastEventSummary {
+  readonly dice: readonly [number, number];
+  readonly total: number;
+  readonly name: string;
+  readonly detail: string;
+}
+
+export interface TurnStepState {
+  readonly eventRolled: boolean;
+  readonly lastEvent: LastEventSummary | null;
+  readonly cardDrawn: boolean;
+  readonly diplomacyDone: boolean;
+  readonly badOmensFactionId: FactionId | null;
+  readonly deactivatedFactionIds: readonly FactionId[];
+  readonly resolvedSiegeCastleIds: readonly CastleId[];
+  readonly declarationsClosed: boolean;
+  readonly declaredAttacks: readonly DeclaredAttack[];
+  readonly attackedHexKeys: readonly string[];
+  readonly leaderFateRolledIds: readonly CounterId[];
+}
+
+export type PendingDecision =
+  | {
+      readonly id: string;
+      readonly kind: 'zorn_deployment';
+      readonly playerId: PlayerId;
+      readonly counterIds: readonly CounterId[];
+      readonly placedHexes: readonly HexCoord[];
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'event_loss_choice';
+      readonly playerId: PlayerId;
+      readonly eventName: string;
+      readonly eligibleCounterIds: readonly CounterId[];
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'event_replacement_choice';
+      readonly playerId: PlayerId;
+      readonly eventName: string;
+      readonly remainingCount: number;
+      readonly allowRegular: boolean;
+      readonly allowMercenary: boolean;
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'combat_retreat_choice';
+      readonly playerId: PlayerId;
+      readonly attackId: string;
+      readonly targetHex: HexCoord;
+      readonly defenderCounterIds: readonly CounterId[];
+      readonly legalDestinations: readonly HexCoord[];
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'combat_casualty_choice';
+      readonly playerId: PlayerId;
+      readonly attackId: string;
+      readonly side: 'attacker' | 'defender';
+      readonly requiredLosses: number;
+      readonly eligibleCounterIds: readonly CounterId[];
+      readonly targetHex: HexCoord;
+      readonly attackerCounterIds: readonly CounterId[];
+      readonly defenderPlayerId: PlayerId;
+      readonly pendingDefenderLosses: number;
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'combat_advance_choice';
+      readonly playerId: PlayerId;
+      readonly attackId: string;
+      readonly targetHex: HexCoord;
+      readonly eligibleCounterIds: readonly CounterId[];
+      readonly ruleRef: string;
+    };
 
 export interface GameOverSummary {
   readonly reason: 'round_limit_reached' | 'all_players_eliminated';
@@ -120,11 +216,13 @@ export interface GameState {
   readonly roundOrder: readonly PlayerId[];
   readonly turnOrderIndex: number;
   readonly stage: TurnStage;
+  readonly turnState: TurnStepState;
   readonly players: Readonly<Record<PlayerId, PlayerState>>;
   readonly playerIds: readonly PlayerId[];
   readonly factions: Readonly<Record<FactionId, FactionState>>;
   readonly counters: Readonly<Record<CounterId, Counter>>;
   readonly castles: Readonly<Record<CastleId, CastleState>>;
+  readonly activeSieges: Readonly<Record<CastleId, SiegeState>>;
   readonly diplomacyDeck: readonly CardId[];
   readonly diplomacyDiscard: readonly CardId[];
   readonly unusedPersonalityCardIds: readonly number[];
@@ -146,9 +244,72 @@ export interface GameSetupConfig {
   readonly players: readonly PlayerConfig[];
 }
 
+export type DiplomacyFunctionKind = 'activate' | 'deactivate' | 'assassinate' | 'duel';
+
 export type GameAction =
   | { readonly type: 'placeZornUnit'; readonly playerId: PlayerId; readonly col: number; readonly row: number }
   | { readonly type: 'autoPlaceZornUnits'; readonly playerId: PlayerId }
+  | { readonly type: 'rollRandomEvent'; readonly playerId: PlayerId }
+  | { readonly type: 'resolveEventLoss'; readonly playerId: PlayerId; readonly counterId: CounterId }
+  | {
+      readonly type: 'resolveEventReplacement';
+      readonly playerId: PlayerId;
+      readonly choice:
+        | { readonly kind: 'regular'; readonly counterId: CounterId }
+        | { readonly kind: 'mercenary'; readonly counterId: CounterId; readonly col: number; readonly row: number }
+        | { readonly kind: 'skip' };
+    }
+  | { readonly type: 'drawDiplomacyCard'; readonly playerId: PlayerId }
+  | {
+      readonly type: 'attemptDiplomacy';
+      readonly playerId: PlayerId;
+      readonly fn: DiplomacyFunctionKind;
+      readonly targetFactionId?: FactionId;
+      readonly targetPlayerId?: PlayerId;
+      readonly cardId?: CardId;
+    }
+  | { readonly type: 'skipDiplomacy'; readonly playerId: PlayerId }
+  | { readonly type: 'declareSiege'; readonly playerId: PlayerId; readonly castleId: CastleId }
+  | { readonly type: 'resolveSiege'; readonly playerId: PlayerId; readonly castleId: CastleId }
+  | {
+      readonly type: 'moveCounters';
+      readonly playerId: PlayerId;
+      readonly counterIds: readonly CounterId[];
+      readonly to: HexCoord;
+      readonly enterCastle?: boolean;
+    }
+  | {
+      readonly type: 'toggleCastlePosition';
+      readonly playerId: PlayerId;
+      readonly counterIds: readonly CounterId[];
+      readonly insideCastle: boolean;
+    }
+  | { readonly type: 'embarkCounter'; readonly playerId: PlayerId; readonly counterId: CounterId; readonly fleetId: CounterId }
+  | { readonly type: 'debarkCounter'; readonly playerId: PlayerId; readonly counterId: CounterId; readonly to: HexCoord }
+  | {
+      readonly type: 'declareAttack';
+      readonly playerId: PlayerId;
+      readonly attackerCounterIds: readonly CounterId[];
+      readonly targetHex: HexCoord;
+    }
+  | { readonly type: 'closeAttackDeclarations'; readonly playerId: PlayerId }
+  | { readonly type: 'resolveBattle'; readonly playerId: PlayerId; readonly attackId: string }
+  | {
+      readonly type: 'resolveRetreatChoice';
+      readonly playerId: PlayerId;
+      readonly attemptRetreat: boolean;
+      readonly destination?: HexCoord;
+    }
+  | {
+      readonly type: 'resolveCasualtyChoice';
+      readonly playerId: PlayerId;
+      readonly counterIds: readonly CounterId[];
+    }
+  | {
+      readonly type: 'resolveAdvanceChoice';
+      readonly playerId: PlayerId;
+      readonly counterIds: readonly CounterId[];
+    }
   | { readonly type: 'advanceStage'; readonly playerId: PlayerId }
   | { readonly type: 'endPlayerTurn'; readonly playerId: PlayerId };
 
@@ -164,6 +325,7 @@ export interface PlayerView {
   readonly roundOrder: readonly PlayerId[];
   readonly activePlayerId: PlayerId | null;
   readonly stage: TurnStage;
+  readonly turnState: TurnStepState;
   readonly players: Readonly<
     Record<
       PlayerId,
@@ -184,9 +346,26 @@ export interface PlayerView {
   >;
   readonly counters: GameState['counters'];
   readonly castles: GameState['castles'];
+  readonly activeSieges: GameState['activeSieges'];
   readonly diplomacyDeckCount: number;
   readonly diplomacyDiscard: readonly CardId[];
   readonly pendingDecision: PendingDecision | null;
   readonly log: readonly GameLogEntry[];
   readonly gameOver: GameOverSummary | null;
+}
+
+export function createFreshTurnStepState(): TurnStepState {
+  return {
+    eventRolled: false,
+    lastEvent: null,
+    cardDrawn: false,
+    diplomacyDone: false,
+    badOmensFactionId: null,
+    deactivatedFactionIds: [],
+    resolvedSiegeCastleIds: [],
+    declarationsClosed: false,
+    declaredAttacks: [],
+    attackedHexKeys: [],
+    leaderFateRolledIds: [],
+  };
 }

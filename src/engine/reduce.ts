@@ -1,5 +1,17 @@
 import type { DomainResult, GameAction, GameState, ReferenceCatalog } from '@/engine/types';
 import { autoPlaceZornUnits, placeZornUnit } from './rules/deployment';
+import { rollRandomEvent, resolveEventLoss, resolveEventReplacement } from './rules/events';
+import { attemptDiplomacy, drawDiplomacyCard, skipDiplomacy } from './rules/diplomacy';
+import { declareSiege, resolveSiege } from './rules/siege';
+import { debarkCounter, embarkCounter, moveCounters, toggleCastlePosition } from './rules/movement';
+import {
+  closeAttackDeclarations,
+  declareAttack,
+  resolveAdvanceChoice,
+  resolveBattle,
+  resolveCasualtyChoice,
+  resolveRetreatChoice,
+} from './rules/combat';
 import { advanceStage, endPlayerTurn } from './rules/turns';
 
 export function applyAction(
@@ -15,6 +27,75 @@ export function applyAction(
       });
     case 'autoPlaceZornUnits':
       return autoPlaceZornUnits(state, catalog, action.playerId);
+    case 'rollRandomEvent':
+      return rollRandomEvent(state, catalog, action.playerId);
+    case 'resolveEventLoss':
+      return resolveEventLoss(state, action.playerId, action.counterId);
+    case 'resolveEventReplacement':
+      return resolveEventReplacement(state, catalog, action.playerId, action.choice);
+    case 'drawDiplomacyCard':
+      return drawDiplomacyCard(state, action.playerId, catalog);
+    case 'attemptDiplomacy':
+      return attemptDiplomacy(
+        state,
+        catalog,
+        action.playerId,
+        action.fn,
+        action.targetFactionId,
+        action.targetPlayerId,
+        action.cardId,
+      );
+    case 'skipDiplomacy':
+      return skipDiplomacy(state, action.playerId);
+    case 'declareSiege':
+      return declareSiege(state, catalog, action.playerId, action.castleId);
+    case 'resolveSiege':
+      return resolveSiege(state, catalog, action.playerId, action.castleId);
+    case 'moveCounters':
+      return moveCounters(
+        state,
+        catalog,
+        action.playerId,
+        action.counterIds,
+        action.to,
+        action.enterCastle,
+      );
+    case 'toggleCastlePosition':
+      return toggleCastlePosition(
+        state,
+        catalog,
+        action.playerId,
+        action.counterIds,
+        action.insideCastle,
+      );
+    case 'embarkCounter':
+      return embarkCounter(state, action.playerId, action.counterId, action.fleetId);
+    case 'debarkCounter':
+      return debarkCounter(state, catalog, action.playerId, action.counterId, action.to);
+    case 'declareAttack':
+      return declareAttack(
+        state,
+        catalog,
+        action.playerId,
+        action.attackerCounterIds,
+        action.targetHex,
+      );
+    case 'closeAttackDeclarations':
+      return closeAttackDeclarations(state, action.playerId);
+    case 'resolveBattle':
+      return resolveBattle(state, catalog, action.playerId, action.attackId);
+    case 'resolveRetreatChoice':
+      return resolveRetreatChoice(
+        state,
+        catalog,
+        action.playerId,
+        action.attemptRetreat,
+        action.destination,
+      );
+    case 'resolveCasualtyChoice':
+      return resolveCasualtyChoice(state, catalog, action.playerId, action.counterIds);
+    case 'resolveAdvanceChoice':
+      return resolveAdvanceChoice(state, catalog, action.playerId, action.counterIds);
     case 'advanceStage':
       return advanceStage(state, action.playerId);
     case 'endPlayerTurn':

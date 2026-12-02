@@ -78,7 +78,9 @@ export function deserializeSave(
     !candidate.players ||
     !candidate.factions ||
     !candidate.counters ||
-    !candidate.castles
+    !candidate.castles ||
+    !candidate.turnState ||
+    !candidate.activeSieges
   ) {
     return fail('Save state is malformed or missing required fields.');
   }

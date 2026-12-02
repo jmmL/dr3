@@ -13,7 +13,7 @@ import type {
   PlayerState,
   ReferenceCatalog,
 } from '@/engine/types';
-import { STATE_SCHEMA_VERSION, fail, ok } from '@/engine/types';
+import { STATE_SCHEMA_VERSION, createFreshTurnStepState, fail, ok } from '@/engine/types';
 import { createRng, shuffle } from '@/engine/rng';
 import { getHex, hasTerrain, isCastleHex } from '@/engine/map/hex-grid';
 
@@ -54,7 +54,6 @@ export function createInitialGameState(
 
   let rng = createRng(config.seed);
 
-  // Shuffle remaining 11 identity cards for any players without an explicitly chosen kingdom (Rule 3.2.5-3.2.6)
   const remainingFactionPool = catalog.factionOrder.filter((fid) => !explicitlyChosen.has(fid));
   const shuffledPool = shuffle(rng, remainingFactionPool);
   rng = shuffledPool.rng;
@@ -77,17 +76,16 @@ export function createInitialGameState(
       victoryPoints: 0,
       eliminated: false,
       usedAssassination: false,
+      duelledPlayerIds: [],
     };
   }
 
-  // Shuffle 32-card Basic Diplomacy deck (Rule 3.2.4, 13.2)
   const shuffledDiplomacy = shuffle(
     rng,
     catalog.diplomacyCards.map((c) => c.id),
   );
   rng = shuffledDiplomacy.rng;
 
-  // Shuffle 20 Personality cards and deal 1 face-down to each non-player monarch (Rule 3.2.9-3.2.11)
   const shuffledPersonalities = shuffle(
     rng,
     catalog.personalityCards.map((c) => c.id),
@@ -107,7 +105,11 @@ export function createInitialGameState(
         personalityRevealed: false,
         diplomaticPenalties: {},
         banishedUntilRound: {},
+        permanentlyBanishedPlayerIds: [],
         ambassadorRecoveryRound: null,
+        confusionUntilRound: null,
+        blackmailedByPlayerId: null,
+        curedByPlayerId: null,
       };
     } else {
       const personalityId = shuffledPersonalities.value[personalityCursor++]!;
@@ -119,14 +121,16 @@ export function createInitialGameState(
         personalityRevealed: false,
         diplomaticPenalties: {},
         banishedUntilRound: {},
+        permanentlyBanishedPlayerIds: [],
         ambassadorRecoveryRound: null,
+        confusionUntilRound: null,
+        blackmailedByPlayerId: null,
+        curedByPlayerId: null,
       };
     }
   }
   const unusedPersonalityCardIds = shuffledPersonalities.value.slice(personalityCursor);
 
-  // Build Basic Game castle records from map (Rule 3.2.16, 31.3)
-  // Non-castle cities (Farnot, Yando, Lepers, Gorpin, and all Troll cities) have no intrinsicDefense and are excluded.
   const castles: Record<CastleId, CastleState> = {};
   for (const hex of catalog.map.hexList) {
     if (!hex.cityId || !hex.kingdom) continue;
@@ -146,8 +150,6 @@ export function createInitialGameState(
     };
   }
 
-  // Expand all physical counters for all 11 kingdoms (Rule 3.2.7, 3.2.12, 3.2.17-3.2.18)
-  // Only player home kingdoms deploy on the map at setup; neutral kingdoms stay in reserve until activated.
   const counters: Record<CounterId, Counter> = {};
   const pendingDecisions: PendingDecision[] = [];
 
@@ -193,6 +195,9 @@ export function createInitialGameState(
           hasMoved: false,
           hasAttacked: false,
           hasRetreated: false,
+          usedLeaderBonus: false,
+          transportedThisTurn: false,
+          madeSiegeAttackThisTurn: false,
           cannotActUntilRound: null,
         };
       }
@@ -210,7 +215,6 @@ export function createInitialGameState(
     }
   }
 
-  // Create 14 mercenary armies and 6 mercenary fleets in reserve (Rule 3.2.13, 4.5, 4.6)
   for (let i = 1; i <= MERCENARY_ARMY_COUNT; i += 1) {
     const id = `merc_army#${i}`;
     counters[id] = {
@@ -230,6 +234,9 @@ export function createInitialGameState(
       hasMoved: false,
       hasAttacked: false,
       hasRetreated: false,
+      usedLeaderBonus: false,
+      transportedThisTurn: false,
+      madeSiegeAttackThisTurn: false,
       cannotActUntilRound: null,
     };
   }
@@ -252,11 +259,13 @@ export function createInitialGameState(
       hasMoved: false,
       hasAttacked: false,
       hasRetreated: false,
+      usedLeaderBonus: false,
+      transportedThisTurn: false,
+      madeSiegeAttackThisTurn: false,
       cannotActUntilRound: null,
     };
   }
 
-  // Determine Round 1 random turn order via randomizer chits (Rule 7.1)
   const roundOrderDraw = shuffle(rng, playerIds);
   rng = roundOrderDraw.rng;
 
@@ -274,11 +283,13 @@ export function createInitialGameState(
     roundOrder: roundOrderDraw.value,
     turnOrderIndex: 0,
     stage: 'rollEvents',
+    turnState: createFreshTurnStepState(),
     players,
     playerIds,
     factions,
     counters,
     castles,
+    activeSieges: {},
     diplomacyDeck: shuffledDiplomacy.value,
     diplomacyDiscard: [],
     unusedPersonalityCardIds,
