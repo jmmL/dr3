@@ -6,3 +6,4 @@ test-results/
 /logs/
 /playwright-report/
 coverage/
+.DS_Store

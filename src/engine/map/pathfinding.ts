@@ -1,391 +1,500 @@
-import type { HexCoord } from '@/types';
-import { hexKeyFromCoord } from '@/types';
-import { hexDistance } from './hex-utils';
 import type {
-  FindPathInput,
-  FindReachableInput,
-  PathResult,
-  ReachableHex,
-  ReachableResult,
-  TraversalPolicy,
-  TraversalStepContext,
-} from './pathfinding-types';
+  Counter,
+  FactionId,
+  GameState,
+  HexCoord,
+  PlayerId,
+  ReferenceCatalog,
+} from '@/engine/types';
+import { hexKey } from '@/engine/types';
+import { getHex, getNeighborCoords } from './hex-grid';
+import { computeTerrainStepCost, explainTerrainStepCost, type StepCostBreakdown } from './terrain';
 
-interface FrontierNode {
-  coord: HexCoord;
-  cost: number;
-  steps: number;
-  priority: number;
+interface HeapNode {
+  readonly key: string;
+  readonly col: number;
+  readonly row: number;
+  readonly cost: number;
+  readonly stopped: boolean;
 }
 
-function compareCoords(a: HexCoord, b: HexCoord): number {
-  if (a.col !== b.col) return a.col - b.col;
-  return a.row - b.row;
-}
-
-/** Compare two frontier nodes for heap ordering (negative = a is better). */
-function compareNodes(a: FrontierNode, b: FrontierNode): number {
-  if (a.priority !== b.priority) return a.priority - b.priority;
-  if (a.cost !== b.cost) return a.cost - b.cost;
-  if (a.steps !== b.steps) return a.steps - b.steps;
-  return compareCoords(a.coord, b.coord);
-}
-
-/** Binary min-heap for O(log n) push/pop on frontier nodes. */
+/**
+ * O(log n) binary min-heap for Dijkstra pathfinding.
+ */
 class MinHeap {
-  private heap: FrontierNode[] = [];
+  private readonly items: HeapNode[] = [];
 
-  get length(): number {
-    return this.heap.length;
+  get size(): number {
+    return this.items.length;
   }
 
-  push(node: FrontierNode): void {
-    this.heap.push(node);
-    this.bubbleUp(this.heap.length - 1);
+  push(node: HeapNode): void {
+    this.items.push(node);
+    this.siftUp(this.items.length - 1);
   }
 
-  pop(): FrontierNode | undefined {
-    const heap = this.heap;
-    if (heap.length === 0) return undefined;
-    const top = heap[0]!;
-    const last = heap.pop()!;
-    if (heap.length > 0) {
-      heap[0] = last;
-      this.sinkDown(0);
+  pop(): HeapNode | undefined {
+    if (this.items.length === 0) return undefined;
+    const top = this.items[0]!;
+    const last = this.items.pop()!;
+    if (this.items.length > 0) {
+      this.items[0] = last;
+      this.siftDown(0);
     }
     return top;
   }
 
-  private bubbleUp(i: number): void {
-    const heap = this.heap;
+  private siftUp(index: number): void {
+    let i = index;
     while (i > 0) {
       const parent = (i - 1) >> 1;
-      if (compareNodes(heap[i]!, heap[parent]!) >= 0) break;
-      [heap[i], heap[parent]] = [heap[parent]!, heap[i]!];
+      if (this.items[parent]!.cost <= this.items[i]!.cost) break;
+      const tmp = this.items[parent]!;
+      this.items[parent] = this.items[i]!;
+      this.items[i] = tmp;
       i = parent;
     }
   }
 
-  private sinkDown(i: number): void {
-    const heap = this.heap;
-    const n = heap.length;
+  private siftDown(index: number): void {
+    let i = index;
+    const n = this.items.length;
     while (true) {
+      const left = (i << 1) + 1;
+      const right = left + 1;
       let smallest = i;
-      const left = 2 * i + 1;
-      const right = 2 * i + 2;
-      if (left < n && compareNodes(heap[left]!, heap[smallest]!) < 0) smallest = left;
-      if (right < n && compareNodes(heap[right]!, heap[smallest]!) < 0) smallest = right;
+      if (left < n && this.items[left]!.cost < this.items[smallest]!.cost) {
+        smallest = left;
+      }
+      if (right < n && this.items[right]!.cost < this.items[smallest]!.cost) {
+        smallest = right;
+      }
       if (smallest === i) break;
-      [heap[i], heap[smallest]] = [heap[smallest]!, heap[i]!];
+      const tmp = this.items[i]!;
+      this.items[i] = this.items[smallest]!;
+      this.items[smallest] = tmp;
       i = smallest;
     }
   }
 }
 
-function sortCoords(coords: HexCoord[]): HexCoord[] {
-  return [...coords].sort(compareCoords);
+export interface ReachableDestination {
+  readonly col: number;
+  readonly row: number;
+  readonly cost: number;
+  readonly mustStop: boolean;
+  readonly path: readonly HexCoord[];
 }
 
-function isWithinBounds(input: { map: FindPathInput['map']; coord: HexCoord }): boolean {
-  return input.map.hexes.has(hexKeyFromCoord(input.coord));
+export function indexCountersByHex(state: GameState): Map<string, Counter[]> {
+  const index = new Map<string, Counter[]>();
+  for (const c of Object.values(state.counters)) {
+    if (c.location.kind !== 'hex') continue;
+    const k = hexKey(c.location.col, c.location.row);
+    const list = index.get(k);
+    if (list) {
+      list.push(c);
+    } else {
+      index.set(k, [c]);
+    }
+  }
+  return index;
 }
 
-function getStepCost(policy: TraversalPolicy, context: TraversalStepContext): number {
-  const value = policy.getStepCost?.(context) ?? 1;
-  if (!Number.isFinite(value) || value < 0) return Infinity;
-  return value;
+export function getCountersAtHex(
+  state: GameState,
+  col: number,
+  row: number,
+): Counter[] {
+  return Object.values(state.counters).filter(
+    (c) => c.location.kind === 'hex' && c.location.col === col && c.location.row === row,
+  );
 }
 
-function canUseStepCost(input: {
-  nextCost: number;
-  maxCost?: number;
-  allowFirstStepOverMaxCost: boolean;
-  steps: number;
-}): boolean {
-  const { nextCost, maxCost, allowFirstStepOverMaxCost, steps } = input;
-  if (maxCost == null) return true;
-  if (nextCost <= maxCost) return true;
-  return allowFirstStepOverMaxCost && steps === 0;
-}
+/**
+ * Checks whether `movingCounters` can legally END movement in `(col, row)` per Rule 24 stacking.
+ * - Cannot end on any hex containing enemy combat units.
+ * - Different allied non-mercenary kingdoms cannot end movement in the same hex (Rule 24.2.2).
+ */
+export function canEndMovementAtHex(
+  state: GameState,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+  col: number,
+  row: number,
+  occupancyIndex?: ReadonlyMap<string, readonly Counter[]>,
+): { readonly ok: boolean; readonly reason?: string } {
+  const movingIds = new Set(movingCounters.map((c) => c.id));
+  const rawOccupants = occupancyIndex
+    ? (occupancyIndex.get(hexKey(col, row)) ?? [])
+    : getCountersAtHex(state, col, row);
+  const occupants = rawOccupants.filter((c) => !movingIds.has(c.id));
 
-function shouldExpandNode(input: { nodeCost: number; maxCost?: number }): boolean {
-  const { nodeCost, maxCost } = input;
-  if (maxCost == null) return true;
-  return nodeCost <= maxCost;
-}
+  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
 
-function reconstructPath(
-  startKey: string,
-  goalKey: string,
-  cameFrom: Map<string, string>,
-  coordByKey: Map<string, HexCoord>,
-): HexCoord[] {
-  const reversed: HexCoord[] = [];
-  let key = goalKey;
-
-  while (true) {
-    const coord = coordByKey.get(key);
-    if (!coord) break;
-    reversed.push(coord);
-    if (key === startKey) break;
-    const previous = cameFrom.get(key);
-    if (!previous) break;
-    key = previous;
+  // Check enemy presence
+  for (const occ of occupants) {
+    if (occ.ownerPlayerId !== null && occ.ownerPlayerId !== playerId) {
+      if (occ.type === 'army' || occ.type === 'fleet') {
+        if (isFleetMove && occ.type === 'army') {
+          return { ok: false, reason: 'Fleets cannot end movement on a seashore occupied by enemy land units.' };
+        }
+        return { ok: false, reason: 'Cannot enter a hex occupied by enemy combat units.' };
+      }
+    }
   }
 
-  return reversed.reverse();
-}
-
-export function findReachableHexes(input: FindReachableInput): ReachableResult {
-  const {
-    map,
-    start,
-    maxCost,
-    policy,
-    includeStart = false,
-    allowFirstStepOverMaxCost = false,
-  } = input;
-
-  if (!isWithinBounds({ map, coord: start })) {
-    return { reachable: [], visited: 0, reason: 'start_out_of_bounds' };
+  // Allied stacking restriction (Rule 24.2.2): different non-mercenary kingdoms cannot share a hex at end of movement
+  const movingKingdoms = new Set<FactionId>();
+  for (const c of movingCounters) {
+    if (!c.isMercenary && c.factionId !== 'mercenary') {
+      movingKingdoms.add(c.factionId);
+    }
+  }
+  if (movingKingdoms.size > 1) {
+    return { ok: false, reason: 'Units from different allied kingdoms cannot stack together.' };
   }
 
-  const startKey = hexKeyFromCoord(start);
+  if (movingKingdoms.size === 1) {
+    const myKingdom = Array.from(movingKingdoms)[0]!;
+    for (const occ of occupants) {
+      if (
+        occ.ownerPlayerId === playerId &&
+        !occ.isMercenary &&
+        occ.factionId !== 'mercenary' &&
+        occ.factionId !== myKingdom &&
+        occ.type !== 'ambassador'
+      ) {
+        return {
+          ok: false,
+          reason: 'Units from different allied kingdoms cannot end movement in the same hex.',
+        };
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Checks whether `movingCounters` may PASS THROUGH `(col, row)`.
+ */
+function canPassThroughHex(
+  state: GameState,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+  col: number,
+  row: number,
+  occupancyIndex: ReadonlyMap<string, readonly Counter[]>,
+): boolean {
+  const movingIds = new Set(movingCounters.map((c) => c.id));
+  const occupants = (occupancyIndex.get(hexKey(col, row)) ?? []).filter((c) => !movingIds.has(c.id));
+  void state;
+  const isLoneLeader = movingCounters.length === 1 && movingCounters[0]!.type === 'monarch';
+  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
+
+  for (const occ of occupants) {
+    if (occ.ownerPlayerId !== null && occ.ownerPlayerId !== playerId) {
+      if (isLoneLeader) {
+        // Rule 26.5: lone leader may pass through enemy stack (triggers fate roll on move execution)
+        continue;
+      }
+      if (isFleetMove && occ.type === 'army') {
+        // Rule 21.3.3: fleets may pass through seashore occupied by enemy land units
+        continue;
+      }
+      if (occ.type === 'army' || occ.type === 'fleet') {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Computes all legally reachable destination hexes for a stack of counters starting from their shared hex.
+ */
+export function findReachableHexes(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+): Map<string, ReachableDestination> {
+  const results = new Map<string, ReachableDestination>();
+  if (movingCounters.length === 0) return results;
+
+  const first = movingCounters[0]!;
+  if (first.location.kind !== 'hex') return results;
+  const startCol = first.location.col;
+  const startRow = first.location.row;
+
+  // Verify all counters are in the same hex
+  for (const c of movingCounters) {
+    if (c.location.kind !== 'hex' || c.location.col !== startCol || c.location.row !== startRow) {
+      return results;
+    }
+  }
+
+  // Leader-assisted movement allowance (Rule 26.3): stack with monarch uses monarch's MP & abilities
+  const monarch = movingCounters.find((c) => c.type === 'monarch');
+  const allowLeaderBonus =
+    monarch !== undefined &&
+    movingCounters.every(
+      (c) =>
+        c.type === 'monarch' ||
+        c.isMercenary ||
+        c.factionId === monarch.factionId,
+    ) &&
+    movingCounters.every((c) => !c.hasMoved);
+
+  const budget = allowLeaderBonus
+    ? monarch.movementRemaining
+    : Math.min(...movingCounters.map((c) => c.movementRemaining));
+  const freshMove = movingCounters.every((c) => !c.hasMoved);
+
+  if (budget <= 0 && !freshMove) return results;
+
+  const startKey = hexKey(startCol, startRow);
+  const occupancyIndex = indexCountersByHex(state);
   const bestCost = new Map<string, number>([[startKey, 0]]);
-  const bestSteps = new Map<string, number>([[startKey, 0]]);
-  const coordByKey = new Map<string, HexCoord>([[startKey, start]]);
-  const frontier = new MinHeap();
-  frontier.push({ coord: start, cost: 0, steps: 0, priority: 0 });
-  let visited = 0;
+  const parentMap = new Map<string, string>();
+  const heap = new MinHeap();
+  heap.push({ key: startKey, col: startCol, row: startRow, cost: 0, stopped: false });
 
-  while (frontier.length > 0) {
-    const current = frontier.pop();
-    if (!current) break;
-    const currentKey = hexKeyFromCoord(current.coord);
-    const storedCost = bestCost.get(currentKey);
-    if (storedCost == null || current.cost > storedCost) continue;
-    const storedSteps = bestSteps.get(currentKey);
-    if (storedSteps != null && current.cost === storedCost && current.steps > storedSteps) continue;
+  while (heap.size > 0) {
+    const current = heap.pop()!;
+    const known = bestCost.get(current.key);
+    if (known !== undefined && current.cost > known) continue;
 
-    visited += 1;
-
-    if (!shouldExpandNode({ nodeCost: current.cost, maxCost })) {
-      continue;
+    if (current.key !== startKey) {
+      const canEnd = canEndMovementAtHex(
+        state,
+        playerId,
+        movingCounters,
+        current.col,
+        current.row,
+        occupancyIndex,
+      );
+      if (canEnd.ok) {
+        const path: HexCoord[] = [];
+        let cursor: string | undefined = current.key;
+        while (cursor && cursor !== startKey) {
+          const [cs, rs] = cursor.split(',');
+          path.push({ col: Number(cs), row: Number(rs) });
+          cursor = parentMap.get(cursor);
+        }
+        path.reverse();
+        results.set(current.key, {
+          col: current.col,
+          row: current.row,
+          cost: current.cost,
+          mustStop: current.stopped,
+          path,
+        });
+      }
     }
 
-    const neighbors = sortCoords(policy.getNeighbors(current.coord));
-    for (const neighbor of neighbors) {
-      if (!isWithinBounds({ map, coord: neighbor })) continue;
+    if (current.stopped) continue;
 
-      const stepContextBase = {
-        map,
-        start,
-        from: current.coord,
-        to: neighbor,
-        currentCost: current.cost,
-        steps: current.steps,
-        maxCost,
-      };
-      const stepCost = getStepCost(policy, {
-        ...stepContextBase,
-        nextCost: current.cost,
-      });
-      if (!Number.isFinite(stepCost)) continue;
+    const fromHex = getHex(catalog.map, current.col, current.row);
+    if (!fromHex) continue;
 
-      const nextCost = current.cost + stepCost;
-      if (!canUseStepCost({
-        nextCost,
-        maxCost,
-        allowFirstStepOverMaxCost,
-        steps: current.steps,
-      })) {
+    for (const nextCoord of getNeighborCoords(catalog.map, current.col, current.row)) {
+      const nextHex = getHex(catalog.map, nextCoord.col, nextCoord.row);
+      if (!nextHex) continue;
+
+      if (
+        !canPassThroughHex(
+          state,
+          playerId,
+          movingCounters,
+          nextCoord.col,
+          nextCoord.row,
+          occupancyIndex,
+        )
+      ) {
         continue;
       }
 
-      const stepContext: TraversalStepContext = {
-        ...stepContextBase,
-        nextCost,
-      };
-      if (policy.canTraverse && !policy.canTraverse(stepContext)) continue;
+      // Compute worst-case step cost across moving units
+      let stepCost = 0;
+      let stepMustStop = false;
+      let passable = true;
 
-      const nextKey = hexKeyFromCoord(neighbor);
-      const nextSteps = current.steps + 1;
-      const previousBestCost = bestCost.get(nextKey);
-      const previousBestSteps = bestSteps.get(nextKey);
-      const hasBetterPath =
-        previousBestCost == null ||
-        nextCost < previousBestCost ||
-        (nextCost === previousBestCost &&
-          (previousBestSteps == null || nextSteps < previousBestSteps));
-      if (!hasBetterPath) continue;
+      for (const c of movingCounters) {
+        const res = computeTerrainStepCost(
+          catalog,
+          state,
+          c,
+          fromHex,
+          nextHex,
+          playerId,
+          current.key === startKey && freshMove,
+          allowLeaderBonus ? monarch.abilities : undefined,
+        );
+        if (!res.passable) {
+          passable = false;
+          break;
+        }
+        if (res.cost > stepCost) stepCost = res.cost;
+        if (res.mustStop) stepMustStop = true;
+      }
+      if (!passable) continue;
 
-      bestCost.set(nextKey, nextCost);
-      bestSteps.set(nextKey, nextSteps);
-      coordByKey.set(nextKey, neighbor);
-      frontier.push({
-        coord: neighbor,
-        cost: nextCost,
-        steps: nextSteps,
-        priority: nextCost,
-      });
+      const totalCost = current.cost + stepCost;
+      // Rule 18.1.4: Minimum movement of 1 hex if unit hasn't moved yet this turn
+      const allowedByMinimum = current.key === startKey && freshMove && totalCost > budget;
+      if (totalCost > budget && !allowedByMinimum) continue;
+
+      const effectiveCost = allowedByMinimum ? budget : totalCost;
+      const effectiveStop = stepMustStop || allowedByMinimum;
+
+      const nextKey = hexKey(nextCoord.col, nextCoord.row);
+      const prevBest = bestCost.get(nextKey);
+      if (prevBest === undefined || effectiveCost < prevBest) {
+        bestCost.set(nextKey, effectiveCost);
+        parentMap.set(nextKey, current.key);
+        heap.push({
+          key: nextKey,
+          col: nextCoord.col,
+          row: nextCoord.row,
+          cost: effectiveCost,
+          stopped: effectiveStop,
+        });
+      }
     }
   }
 
-  const reachable: ReachableHex[] = [];
-  for (const [key, cost] of bestCost.entries()) {
-    if (!includeStart && key === startKey) continue;
-    const coord = coordByKey.get(key);
-    if (!coord) continue;
-    const steps = bestSteps.get(key) ?? 0;
-    reachable.push({ coord, cost, steps });
-  }
-
-  reachable.sort((a, b) => {
-    if (a.cost !== b.cost) return a.cost - b.cost;
-    if (a.steps !== b.steps) return a.steps - b.steps;
-    return compareCoords(a.coord, b.coord);
-  });
-
-  return { reachable, visited };
+  return results;
 }
 
-export function findPath(input: FindPathInput): PathResult {
-  const {
-    map,
-    start,
-    goal,
-    maxCost,
-    policy,
-    allowFirstStepOverMaxCost = false,
-  } = input;
+export interface MovementRouteBreakdown {
+  readonly usesLeaderBonus: boolean;
+  readonly leaderName: string | null;
+  readonly baseMp: number;
+  readonly budget: number;
+  readonly totalCost: number;
+  readonly remainingAfter: number;
+  readonly mustStop: boolean;
+  readonly usedMinimumMove: boolean;
+  readonly steps: readonly StepCostBreakdown[];
+  readonly borderViolations: readonly FactionId[];
+}
 
-  if (!isWithinBounds({ map, coord: start })) {
-    return {
-      found: false,
-      path: [],
-      cost: 0,
-      reason: 'start_out_of_bounds',
-      visited: 0,
-    };
-  }
-  if (!isWithinBounds({ map, coord: goal })) {
-    return {
-      found: false,
-      path: [],
-      cost: 0,
-      reason: 'goal_out_of_bounds',
-      visited: 0,
-    };
-  }
+/**
+ * Produces an explicit step-by-step cost, bonus, stop-flag, and neutral-border breakdown
+ * for a reachable movement route (compatible with both GameState and PlayerView).
+ */
+export function explainMovementRoute(
+  state: Pick<GameState, 'counters' | 'castles'> & {
+    readonly factions: Readonly<Record<string, { readonly status: string }>>;
+  },
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+  destination: ReachableDestination,
+): MovementRouteBreakdown | null {
+  if (movingCounters.length === 0) return null;
+  const first = movingCounters[0]!;
+  if (first.location.kind !== 'hex') return null;
 
-  const heuristic = policy.heuristic ?? hexDistance;
-  const startKey = hexKeyFromCoord(start);
-  const goalKey = hexKeyFromCoord(goal);
+  const monarch = movingCounters.find((c) => c.type === 'monarch');
+  const allowLeaderBonus =
+    monarch !== undefined &&
+    movingCounters.length > 1 &&
+    movingCounters.every(
+      (c) =>
+        c.type === 'monarch' ||
+        c.isMercenary ||
+        c.factionId === monarch.factionId,
+    ) &&
+    movingCounters.every((c) => !c.hasMoved);
 
-  const bestCost = new Map<string, number>([[startKey, 0]]);
-  const bestSteps = new Map<string, number>([[startKey, 0]]);
-  const cameFrom = new Map<string, string>();
-  const coordByKey = new Map<string, HexCoord>([
-    [startKey, start],
-    [goalKey, goal],
-  ]);
-  const frontier = new MinHeap();
-  frontier.push({
-    coord: start,
-    cost: 0,
-    steps: 0,
-    priority: heuristic(start, goal),
-  });
-  let visited = 0;
+  const nonMonarchs = movingCounters.filter((c) => c.type !== 'monarch');
+  const baseMp =
+    nonMonarchs.length > 0
+      ? Math.min(...nonMonarchs.map((c) => c.movementRemaining))
+      : Math.min(...movingCounters.map((c) => c.movementRemaining));
+  const budget = allowLeaderBonus
+    ? monarch.movementRemaining
+    : Math.min(...movingCounters.map((c) => c.movementRemaining));
+  const freshMove = movingCounters.every((c) => !c.hasMoved);
 
-  while (frontier.length > 0) {
-    const current = frontier.pop();
-    if (!current) break;
-    const currentKey = hexKeyFromCoord(current.coord);
-    const storedCost = bestCost.get(currentKey);
-    if (storedCost == null || current.cost > storedCost) continue;
-    const storedSteps = bestSteps.get(currentKey);
-    if (storedSteps != null && current.cost === storedCost && current.steps > storedSteps) continue;
+  const steps: StepCostBreakdown[] = [];
+  const borderViolations: FactionId[] = [];
+  const seenViolations = new Set<FactionId>();
 
-    visited += 1;
+  let curCoord: HexCoord = { col: first.location.col, row: first.location.row };
+  let usedMinimumMove = false;
 
-    if (currentKey === goalKey) {
-      return {
-        found: true,
-        path: reconstructPath(startKey, goalKey, cameFrom, coordByKey),
-        cost: current.cost,
-        visited,
-      };
-    }
+  for (let i = 0; i < destination.path.length; i += 1) {
+    const nextCoord = destination.path[i]!;
+    const fromHex = getHex(catalog.map, curCoord.col, curCoord.row);
+    const toHex = getHex(catalog.map, nextCoord.col, nextCoord.row);
+    if (!fromHex || !toHex) break;
 
-    if (!shouldExpandNode({ nodeCost: current.cost, maxCost })) {
-      continue;
-    }
-
-    const neighbors = sortCoords(policy.getNeighbors(current.coord));
-    for (const neighbor of neighbors) {
-      if (!isWithinBounds({ map, coord: neighbor })) continue;
-
-      const stepContextBase = {
-        map,
-        start,
-        from: current.coord,
-        to: neighbor,
-        currentCost: current.cost,
-        steps: current.steps,
-        maxCost,
-      };
-      const stepCost = getStepCost(policy, {
-        ...stepContextBase,
-        nextCost: current.cost,
-      });
-      if (!Number.isFinite(stepCost)) continue;
-
-      const nextCost = current.cost + stepCost;
-      if (!canUseStepCost({
-        nextCost,
-        maxCost,
-        allowFirstStepOverMaxCost,
-        steps: current.steps,
-      })) {
-        continue;
+    let worstBreakdown: StepCostBreakdown | null = null;
+    for (const c of movingCounters) {
+      const res = explainTerrainStepCost(
+        catalog,
+        state,
+        c,
+        fromHex,
+        toHex,
+        playerId,
+        i === 0 && freshMove,
+        allowLeaderBonus ? monarch.abilities : undefined,
+      );
+      if (!res.passable || !res.breakdown) continue;
+      if (
+        !worstBreakdown ||
+        res.breakdown.totalCost > worstBreakdown.totalCost ||
+        (res.breakdown.totalCost === worstBreakdown.totalCost && res.breakdown.mustStop && !worstBreakdown.mustStop)
+      ) {
+        worstBreakdown = res.breakdown;
       }
-
-      const stepContext: TraversalStepContext = {
-        ...stepContextBase,
-        nextCost,
-      };
-      if (policy.canTraverse && !policy.canTraverse(stepContext)) continue;
-
-      const nextKey = hexKeyFromCoord(neighbor);
-      const nextSteps = current.steps + 1;
-      const previousBestCost = bestCost.get(nextKey);
-      const previousBestSteps = bestSteps.get(nextKey);
-      const hasBetterPath =
-        previousBestCost == null ||
-        nextCost < previousBestCost ||
-        (nextCost === previousBestCost &&
-          (previousBestSteps == null || nextSteps < previousBestSteps));
-      if (!hasBetterPath) continue;
-
-      bestCost.set(nextKey, nextCost);
-      bestSteps.set(nextKey, nextSteps);
-      cameFrom.set(nextKey, currentKey);
-      coordByKey.set(nextKey, neighbor);
-      frontier.push({
-        coord: neighbor,
-        cost: nextCost,
-        steps: nextSteps,
-        priority: nextCost + heuristic(neighbor, goal),
-      });
     }
+
+    if (worstBreakdown) {
+      const minMoveTriggered = i === 0 && freshMove && worstBreakdown.totalCost > budget;
+      if (minMoveTriggered) usedMinimumMove = true;
+      steps.push(
+        minMoveTriggered
+          ? {
+              ...worstBreakdown,
+              totalCost: budget,
+              mustStop: true,
+              usedMinimumMove: true,
+              terms: [
+                ...worstBreakdown.terms,
+                { label: 'Minimum 1-Hex Move (Rule 18.1.4)', cost: 0, note: `Clamped to ${budget} MP` },
+              ],
+            }
+          : worstBreakdown,
+      );
+    }
+
+    if (toHex.kingdom) {
+      const f = state.factions[toHex.kingdom];
+      if (f && (f.status === 'neutral' || f.status === 'confused') && !seenViolations.has(toHex.kingdom)) {
+        seenViolations.add(toHex.kingdom);
+        borderViolations.push(toHex.kingdom);
+      }
+    }
+
+    curCoord = nextCoord;
   }
 
   return {
-    found: false,
-    path: [],
-    cost: 0,
-    reason: 'no_path',
-    visited,
+    usesLeaderBonus: allowLeaderBonus,
+    leaderName: allowLeaderBonus ? monarch.name : null,
+    baseMp,
+    budget,
+    totalCost: destination.cost,
+    remainingAfter: destination.mustStop ? 0 : Math.max(0, budget - destination.cost),
+    mustStop: destination.mustStop,
+    usedMinimumMove,
+    steps,
+    borderViolations,
   };
 }
