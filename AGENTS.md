@@ -2,103 +2,48 @@
 
 ## Current Baseline
 
-- Treat the repo as a recovery-phase prototype, not a rules-complete game.
-- Trusted slice only:
-  - movement legality
-  - combat declaration and resolution
-  - save/load/import/export validation
-  - portable Chromium E2E
-  - runtime conformance coverage for the movement/combat chunks
-- Still incomplete or scaffolded:
-  - diplomacy/cards
-  - random events
-  - sieges
-  - victory conditions
-  - CPU quality
-  - many conformance chunks outside the trusted slice
+- Pure TypeScript Basic Game engine (`src/engine/`), React 18 + Vite tabletop UI (`src/ui/`), strategic CPU driver (`src/ai/cpu-driver.ts`), and versioned localStorage/JSON persistence (`src/persistence/save-load.ts`).
+- Epics 1 and 2 (map viewport/tabletop UX, dev audit overlays, rulebook coverage matrix, global & transition invariants, 250-game seeded soak/fuzz suite) are complete; see `docs/backlog.md` for remaining Epic 3–6 items and `docs/rulebook-coverage-matrix.md` for section-by-section rule status.
 
-### 2. Good (Definition of Quality)
-Code and assets are considered **Good** when they are:
-* **Clean:** Follow TDD principles. Keep a separation of concerns and don't repeat yourself. There are useful principles in SOLID that you should follow. Prioritise maintainable code and design. This project utilises reference documents from the physical board game for rules and game pieces; these are thr ultimate source of truth. You must write code that complies with this conformance suite.
-* **Efficient:** Avoids unnecessary complexity or performance bottlenecks. Prefer small patch-style edits to wholesale rewrites.
-* **Documented:** Clear code does not need inline comments and documentation. If code is unclear when you first write it, refactor it to be simpler first. Leave inline comments only for unusual or edge cases. Update relevant documentation when large changes to features or architecture are implemented.
+## Source of Truth
 
-## Conventions
+- `docs/refs/` contains the canonical Basic Game datasets and schema validators. Never modify files under `docs/refs/` unless explicitly authorized, and keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted and ignored by git.
+- `docs/conformance/` is a read-only edge-case checklist validated by `scripts/validate_conformance_suite.py`.
 
-**Rule validation pattern:** Rule validation functions return `DomainResult` (`{ ok: boolean, reason?: string }`) — never throw for rule violations. This pattern is used consistently in `src/engine/domain/rules.ts` and all engine helpers. Throwing is reserved for programmer errors (missing data, invalid state), not rule-based rejections.
+## Conventions & Architecture
 
-**AI testability:** AI behavior must have conformance test coverage before promotion to trusted slice. AI decisions should be testable through the same conformance framework as rules.
+- **Pure deterministic reducer:** All state transitions go through `applyAction` in `src/engine/reduce.ts` using deterministic PRNG state (`src/engine/rng.ts`), with derived legal moves in `src/engine/legal.ts` and hidden-information masking in `src/engine/view.ts`.
+- **Rule validation pattern:** Rule validators return `DomainResult<T>` (`ok(value)` / `fail(reason, ruleRef)` in `src/engine/types/common.ts`) — never throw for rule violations. Reserve throwing for programmer errors (invalid state, missing catalog data).
+- **Invariants:** Keep `validateStateInvariants` and `validateActionTransition` in `src/engine/invariants.ts` passing across all engine actions and soak suites.
+- **Canonical map boundaries:** `src/engine/map/audited-edges.ts` is the single source of truth for blocked water, fleet-land, and major-river hexsides across movement, pathfinding, combat, retreat, advance, siege, relocation, CPU, and UI.
+- **Code quality:** Follow TDD, keep `.tsx` components concise (ESLint `max-lines` warns at 400 lines), and prefer small patch-style edits over broad rewrites.
 
 ## Learnings
 
-**Conformance Suite Design:** Declarative JSON test specs are specification-first, not TDD. Include negative test cases (what's NOT allowed), not just happy paths. Use rule references to existing JSON for traceability — avoid duplicating rule text in test cases.
+- **Pathfinding performance:** Priority queues in pathfinding hot paths (`src/engine/map/pathfinding.ts`) should use $O(\log n)$ structures (binary heap), not $O(n)$ linear scans.
+- **Soak & multi-player invariants:** 250-game seeded CPU soak tests (`npm run test:soak`) paired with multi-player stacking and transition invariants catch rare collisions (such as a `Treacherous` kingdom switching sides while stacked with a former ally's mercenaries). Always relocate conflicting units and reconcile active sieges after ownership transitions.
+- **Audited hexside boundaries:** Pure-neighbor geometry misses coastal bays and river mouths where two opposite-shore hexes share two `seashore` neighbors across water (e.g., Hothior `(10,20)` vs. Shucassam `(11,20)`). Enforce the audited edge tables in `src/engine/map/audited-edges.ts` uniformly across movement, combat, retreat, advance, siege, and relocation, backed by graph-connectivity tests and `validateActionTransition`.
+- **Local reference PDFs:** Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted and ignored (`docs/refs/*.pdf`) unless explicitly authorized.
+- **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 
-**Learning:** Validation harness should enforce schema parity with integration tests.
-
-**Learning:** Rule references must be 2-3 parts (e.g., `25.2` or `25.2.2`), not 4+ parts — group sub-rules under parent.
-
-**Learning:** `coverage_matrix.json` must stay in sync with conformance spec files — every new test ID needs a corresponding entry. The conformance validation script catches drift.
-
-**Learning:** New conformance test inputs must match existing adapter signatures. Adding a test case without wiring its adapter is incomplete work.
-
-**Learning:** Pathfinding hot paths (priority queues) should use O(log n) structures (binary heap), not O(n) linear scans. Port proven optimisations rather than reinventing.
-
-**Learning:** `coverage_matrix.json` sync is necessary but not sufficient. Every new conformance case must be exercised by a matching adapter or runtime assertion in the same change.
-
-**Learning:** `runConformanceSuite` adapters must fail closed. If a new JSON case falls through an adapter without assertions, the suite should fail immediately rather than silently passing.
-
-**Learning:** After pushing commits or updating a PR, monitor GitHub Actions checks with [$gh-fix-ci](/Users/jamielawler/.codex/skills/gh-fix-ci/SKILL.md) until everything passes. Do not assume the remote branch is healthy just because local verification passed.
-
-**Learning:** A conformance file path appearing in a runtime test does not prove all cases execute through game moves. Verify each claimed case against real reducer state; boardgame.io `overrideGameState` only overrides the client view.
-
-**Learning:** Test complete player handoff and RNG continuation through the boardgame.io client. A shallow domain-state spread can discard top-level replacements, and deterministic dice can still have unreachable outcomes.
-
-**Learning:** 100-game seeded CPU soak tests paired with multi-player stacking invariants catch rare state-transition collisions (such as a `Treacherous` kingdom switching sides in place while stacked with a former ally's mercenaries). Always relocate conflicting units and reconcile active sieges after ownership transitions.
-
-**Learning:** Pure-neighbor geometry (`hasCommonDryNeighbor`) misses coastal bays and river mouths where two opposite-shore hexes share two `seashore` neighbors across water (e.g., Hothior `(10,20)` vs. Shucassam `(11,20)`). Visually audit all water/land/river hexsides against the high-res map into a canonical edge table, enforce it across movement, combat, retreat, advance, siege, and relocation, and back it with graph-connectivity tests plus per-action transition invariants (`validateActionTransition`). Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted unless explicitly authorized.
-
-## First Steps
-- Review the active plan in `docs/plans/` relevant to the task. The current roadmap is `docs/plans/2026-09-06-solo-game-implementation-plan.md`; its first package is `docs/plans/2026-09-06-runtime-foundations-plan.md`. The March recovery tracker is historical.
-- Confirm no changes are made under `docs/refs/` unless explicitly authorized.
-- Prefer small, patch-style edits and keep behavior aligned to conformance fixtures.
-## Working Rules
-
-- Prefer small patch-style edits over broad rewrites.
-- Keep behavior aligned to conformance fixtures and runtime state invariants.
-- Do not reintroduce duplicated runtime state or mirrored boardgame.io flow state; `stage` is the only intentional persisted flow mirror.
-- New rules work should improve the trusted slice and move chunks toward `runtime-covered`, not just add adapter-only helpers.
-
-## Workflow Reminder
-- At the end of each completed task, always:
-  1. Run `npm run test:local:gate` before committing.
-  2. Confirm the gate passed without skips.
-  3. For conformance work, verify every new test ID is wired to a real helper/runtime assertion, not just fixture JSON plus `coverage_matrix.json`.
-  4. Do not land JSON-only conformance additions for unsupported rules. If the adapter/runtime path is not implemented in the same change, defer the fixture.
-  5. **Self-improve:** Review the diff for regressions, drift from plan, and new learnings. Update this file's Learnings section with anything discovered. This loop closes every implementation task.
-  6. Commit the changes.
-  7. Open a PR with those committed changes.
-  8. After each push or PR update, run [$gh-fix-ci](/Users/jamielawler/.codex/skills/gh-fix-ci/SKILL.md) against the active PR and keep monitoring until all GitHub Actions checks pass.
-- For each new feature or significant work package:
-  1. Create a new branch before making changes.
-  2. Push that branch to `origin`.
-  3. Open a PR from that branch.
 ## Toolchain
 
-- Node `24.x`
-- npm `11.x`
+- Node `24.x` (`.nvmrc`)
+- npm `11.x` (`package.json#engines`)
 - Bootstrap with `npm run bootstrap`
 
 ## Verification
 
-- Required local gate before completion: `npm run test:local:gate`
-- Base recovery gate: `npm run verify:base`
-- Run `npm run test:local:visual` when changing board visuals or snapshots.
-- Only refresh visual baselines intentionally: `npm run test:e2e:board:visual:update`
+- Base gate: `npm run verify:base` (`lint`, `test:coverage`, `build`)
+- Required local gate before completion: `npm run test:local:gate` (`verify:base` + `test:e2e:portable`)
+- Full Playwright suite (Chromium + iOS Safari/WebKit): `npm run test:e2e`
+- 250-game seeded CPU soak/fuzz suite: `npm run test:soak`
+- Conformance fixture validation: `python3 scripts/validate_conformance_suite.py`
 
 ## Workflow
 
-1. Create a `codex/...` branch before significant work.
-2. Run the required verification commands.
-3. Commit locally.
-4. Push the branch to `origin`.
-5. Open a PR.
+1. Create a `codex/...` branch off `main` before making changes.
+2. Run `npm run test:local:gate` (and `npm run test:soak` when changing engine/CPU rules).
+3. Review the diff and update the Learnings section if anything new was discovered.
+4. Commit locally, push the branch to `origin`, and open a PR against `main`.
+5. Monitor GitHub Actions checks on the PR until all workflows pass.
