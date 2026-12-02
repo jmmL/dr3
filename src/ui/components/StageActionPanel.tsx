@@ -16,6 +16,7 @@ interface StageActionPanelProps {
   readonly catalog: ReferenceCatalog;
   readonly humanPlayerId: PlayerId;
   readonly isHumanTurn: boolean;
+  readonly selectedCounterIds: readonly CounterId[];
   readonly eligibleSiegeCastles: readonly string[];
   readonly eligibleRegularReplacements: readonly CounterId[];
   readonly eligibleMercenaryReserves: readonly CounterId[];
@@ -29,6 +30,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
   catalog,
   humanPlayerId,
   isHumanTurn,
+  selectedCounterIds,
   eligibleSiegeCastles,
   eligibleRegularReplacements,
   eligibleMercenaryReserves,
@@ -199,6 +201,23 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
   }
 
   if (view.stage === 'movement') {
+    const selected = selectedCounterIds
+      .map((id) => view.counters[id])
+      .filter((c): c is NonNullable<typeof c> => Boolean(c));
+    const monarch = selected.find((c) => c.type === 'monarch');
+    const usesLeaderBonus =
+      monarch !== undefined &&
+      selected.length > 1 &&
+      selected.every((c) => !c.hasMoved) &&
+      selected.every((c) => c.type === 'monarch' || c.isMercenary || c.factionId === monarch.factionId);
+    const budget =
+      selected.length === 0
+        ? null
+        : usesLeaderBonus
+          ? monarch.movementRemaining
+          : Math.min(...selected.map((c) => c.movementRemaining));
+    const homeName = catalog.factions.get(view.players[humanPlayerId]!.homeFactionId)?.name;
+
     return (
       <section className="panel panel--accent" data-testid="stage-movement-panel">
         <h2>Step E — Movement</h2>
@@ -206,6 +225,18 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
           Click one of your stacks on the map, adjust selected units below, then click any green
           highlighted hex to move.
         </p>
+        {budget !== null && (
+          <div className="event-card" data-testid="movement-budget-info">
+            <strong>
+              Selected ({selected.length}): {budget} MP
+              {usesLeaderBonus ? ` (Leader bonus from ${monarch.name})` : ''}
+            </strong>
+            <p className="muted">
+              Forest/Hill/Swamp/River = 2 MP, Mountain = 3 MP &amp; stop. {homeName} regulars get
+              home-country forest/mountain bonuses inside {homeName} (Rule 6.3).
+            </p>
+          </div>
+        )}
         {eligibleSiegeCastles.length > 0 && (
           <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
             {eligibleSiegeCastles.map((cid) => (

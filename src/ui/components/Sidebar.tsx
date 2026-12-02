@@ -90,6 +90,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         catalog={catalog}
         humanPlayerId={humanPlayerId}
         isHumanTurn={isHumanTurn}
+        selectedCounterIds={selectedCounterIds}
         eligibleSiegeCastles={eligibleSiegeCastles}
         eligibleRegularReplacements={eligibleRegularReplacements}
         eligibleMercenaryReserves={eligibleMercenaryReserves}

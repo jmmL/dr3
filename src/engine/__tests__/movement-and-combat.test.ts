@@ -76,6 +76,73 @@ describe('Step E (Movement, Terrain, Stacking, Transport) & Step F (Combat, Retr
     assertStateInvariants(moved.value, catalog);
   });
 
+  it('enforces mountain stop rule for basic units, home-country vs foreign terrain costs, and blocks port/seashore water crossings', () => {
+    const base = setupMatch('terrain-strict-test');
+    const moveState: GameState = {
+      ...base,
+      roundOrder: ['p0', 'p1'],
+      turnOrderIndex: 0,
+      stage: 'movement',
+      turnState: { ...base.turnState, eventRolled: true, cardDrawn: true, diplomacyDone: true },
+    };
+
+    // 1. Hothior army (5 MP, NO mountaineer) entering Mivior mountain (6,17) pays 3 MP and MUST STOP
+    const armyAtBorder: GameState = {
+      ...moveState,
+      counters: {
+        ...moveState.counters,
+        'port_lork_unit#1': {
+          ...moveState.counters['port_lork_unit#1']!,
+          location: { kind: 'hex', col: 7, row: 17, insideCastle: false },
+        },
+      },
+    };
+    const reachFromBorder = findReachableHexes(armyAtBorder, catalog, 'p0', [
+      armyAtBorder.counters['port_lork_unit#1']!,
+    ]);
+    const mivMountain = reachFromBorder.get(hexKey(6, 17));
+    expect(mivMountain).toBeDefined();
+    expect(mivMountain!.cost).toBe(3);
+    expect(mivMountain!.mustStop).toBe(true);
+
+    // After moving onto Mivior mountain (6,17), remaining MP must be 0 so unit cannot continue moving!
+    const enteredMountain = applyAction(
+      armyAtBorder,
+      { type: 'moveCounters', playerId: 'p0', counterIds: ['port_lork_unit#1'], to: { col: 6, row: 17 } },
+      catalog,
+    );
+    expect(enteredMountain.ok).toBe(true);
+    if (!enteredMountain.ok) return;
+    expect(enteredMountain.value.counters['port_lork_unit#1']!.movementRemaining).toBe(0);
+
+    // 2. Home country bonus: Hothior army pays 1 MP for Hothior forest (8,17), vs 2 MP for non-Hothior forest (12,13)
+    const reachFromPortLork = findReachableHexes(moveState, catalog, 'p0', [
+      moveState.counters['port_lork_unit#1']!,
+    ]);
+    expect(reachFromPortLork.get(hexKey(8, 17))?.cost).toBe(1);
+
+    const armyNearForeignForest: GameState = {
+      ...moveState,
+      counters: {
+        ...moveState.counters,
+        'tadafat_unit#1': {
+          ...moveState.counters['tadafat_unit#1']!,
+          location: { kind: 'hex', col: 11, row: 13, insideCastle: false },
+        },
+      },
+    };
+    const reachForeign = findReachableHexes(armyNearForeignForest, catalog, 'p0', [
+      armyNearForeignForest.counters['tadafat_unit#1']!,
+    ]);
+    expect(reachForeign.get(hexKey(12, 13))?.cost).toBe(2);
+
+    // 3. Castle Lapspell (13,18) land units CANNOT walk across The Deep directly into (13,19)
+    const reachLapspell = findReachableHexes(moveState, catalog, 'p0', [
+      moveState.counters['lapsell_unit#1']!,
+    ]);
+    expect(reachLapspell.has(hexKey(13, 19))).toBe(false);
+  });
+
   it('supports fleet embarkation, naval movement, and debarkation (Rule 22)', () => {
     const base = setupMatch('naval-test');
     const moveState: GameState = {
