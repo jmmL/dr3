@@ -6,10 +6,7 @@ interface TurnHudProps {
   readonly view: PlayerView;
   readonly catalog: ReferenceCatalog;
   readonly canUndo: boolean;
-  readonly isHumanTurn: boolean;
   readonly cpuThinking: boolean;
-  readonly onAdvanceStage: () => void;
-  readonly onEndTurn: () => void;
   readonly onUndo: () => void;
   readonly onSave: () => void;
   readonly onLoad: () => void;
@@ -22,10 +19,7 @@ export const TurnHud: React.FC<TurnHudProps> = ({
   view,
   catalog,
   canUndo,
-  isHumanTurn,
   cpuThinking,
-  onAdvanceStage,
-  onEndTurn,
   onUndo,
   onSave,
   onLoad,
@@ -69,27 +63,6 @@ export const TurnHud: React.FC<TurnHudProps> = ({
       </nav>
 
       <div className="hud-actions">
-        {view.phase === 'playing' && isHumanTurn && !view.pendingDecision && (
-          view.stage === 'combat' ? (
-            <button
-              type="button"
-              className="btn-primary"
-              data-testid="end-turn-btn"
-              onClick={onEndTurn}
-            >
-              End Player Turn
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn-primary"
-              data-testid="advance-stage-btn"
-              onClick={onAdvanceStage}
-            >
-              Next Stage →
-            </button>
-          )
-        )}
         <button type="button" className="btn-secondary" disabled={!canUndo} onClick={onUndo}>
           Undo
         </button>

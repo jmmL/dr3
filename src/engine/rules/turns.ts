@@ -2,12 +2,13 @@ import type {
   Counter,
   CounterId,
   DomainResult,
+  FactionId,
   GameOverSummary,
   GameState,
   PlayerId,
   TurnStage,
 } from '@/engine/types';
-import { MAX_ROUNDS, TURN_STAGES, fail, ok } from '@/engine/types';
+import { MAX_ROUNDS, TURN_STAGES, createFreshTurnStepState, fail, ok } from '@/engine/types';
 import { shuffle } from '@/engine/rng';
 
 export function getActivePlayerId(state: GameState): PlayerId | null {
@@ -32,7 +33,6 @@ export function computeFinalRankings(state: GameState): GameOverSummary {
     };
   });
 
-  // Sort strictly by Victory Points descending; ties share the same rank (never decided by iteration order).
   const sorted = [...entries].sort((a, b) => b.victoryPoints - a.victoryPoints);
   const rankings: GameOverSummary['rankings'][number][] = [];
   let currentRank = 1;
@@ -76,10 +76,134 @@ function resetPlayerCountersForTurn(
         hasMoved: false,
         hasAttacked: false,
         hasRetreated: false,
+        usedLeaderBonus: false,
+        transportedThisTurn: false,
+        madeSiegeAttackThisTurn: false,
       };
     }
   }
   return next;
+}
+
+/**
+ * Rule 12.3.2.5.2 & 28.1.3.3: Remove units of deactivated/confused kingdoms back to reserve
+ * at the end of the current player turn (eliminated units stay eliminated; mercenaries stay with owner).
+ */
+function withdrawDeactivatedFactions(state: GameState): GameState {
+  if (state.turnState.deactivatedFactionIds.length === 0) {
+    return state;
+  }
+  const withdrawing = new Set<FactionId>(state.turnState.deactivatedFactionIds);
+  const nextCounters: Record<CounterId, Counter> = { ...state.counters };
+  for (const c of Object.values(state.counters)) {
+    if (c.factionId === 'mercenary' || !withdrawing.has(c.factionId)) continue;
+    if (c.location.kind === 'hex' || c.location.kind === 'aboardFleet') {
+      nextCounters[c.id] = {
+        ...c,
+        ownerPlayerId: null,
+        location: { kind: 'reserve' },
+      };
+    }
+  }
+  return {
+    ...state,
+    counters: nextCounters,
+  };
+}
+
+/**
+ * Rule 30.1.4: Troll regeneration — at start of a Troll-controlling player's turn,
+ * automatically restore 1 eliminated Troll regular to its unblocked starting hex.
+ */
+function applyTrollRegeneration(state: GameState, nextPlayerId: PlayerId): GameState {
+  const trollsFaction = state.factions.trolls;
+  if (!trollsFaction || trollsFaction.controllerPlayerId !== nextPlayerId) {
+    return state;
+  }
+  const eliminated = Object.values(state.counters).find(
+    (c) =>
+      c.factionId === 'trolls' &&
+      c.type === 'army' &&
+      c.location.kind === 'eliminated' &&
+      c.startingHex !== null &&
+      !Object.values(state.counters).some(
+        (other) =>
+          other.location.kind === 'hex' &&
+          other.location.col === c.startingHex!.col &&
+          other.location.row === c.startingHex!.row &&
+          other.ownerPlayerId !== null &&
+          other.ownerPlayerId !== nextPlayerId &&
+          (other.type === 'army' || other.type === 'fleet'),
+      ),
+  );
+  if (!eliminated || !eliminated.startingHex) return state;
+
+  return {
+    ...state,
+    counters: {
+      ...state.counters,
+      [eliminated.id]: {
+        ...eliminated,
+        ownerPlayerId: nextPlayerId,
+        location: {
+          kind: 'hex',
+          col: eliminated.startingHex.col,
+          row: eliminated.startingHex.row,
+          insideCastle: false,
+        },
+        movementRemaining: eliminated.movementAllowance,
+        hasMoved: false,
+        hasAttacked: false,
+      },
+    },
+    log: [
+      ...state.log,
+      {
+        id: state.nextLogId,
+        round: state.round,
+        playerId: nextPlayerId,
+        stage: 'rollEvents',
+        message: `Troll Regeneration: ${eliminated.name} returned at (${eliminated.startingHex.col}, ${eliminated.startingHex.row}).`,
+        ruleRef: '30.1.4',
+      },
+    ],
+    nextLogId: state.nextLogId + 1,
+  };
+}
+
+/**
+ * Rule 28.1.4: At round start, recover kingdoms whose confusion duration has elapsed,
+ * dealing a fresh face-down personality card if available.
+ */
+function recoverConfusedKingdoms(state: GameState, nextRound: number): GameState {
+  let unused = [...state.unusedPersonalityCardIds];
+  const nextFactions = { ...state.factions };
+  let changed = false;
+
+  for (const f of Object.values(state.factions)) {
+    if (f.status === 'confused' && f.confusionUntilRound !== null && nextRound >= f.confusionUntilRound) {
+      changed = true;
+      const newPersonality = unused.length > 0 ? unused[0]! : f.personalityCardId;
+      if (unused.length > 0) {
+        unused = unused.slice(1);
+      }
+      nextFactions[f.id] = {
+        ...f,
+        status: 'neutral',
+        controllerPlayerId: null,
+        confusionUntilRound: null,
+        personalityCardId: newPersonality,
+        personalityRevealed: false,
+      };
+    }
+  }
+
+  if (!changed) return state;
+  return {
+    ...state,
+    factions: nextFactions,
+    unusedPersonalityCardIds: unused,
+  };
 }
 
 export function advanceStage(state: GameState, playerId: PlayerId): DomainResult<GameState> {
@@ -92,6 +216,17 @@ export function advanceStage(state: GameState, playerId: PlayerId): DomainResult
   const activePlayer = getActivePlayerId(state);
   if (activePlayer !== playerId) {
     return fail(`It is not player "${playerId}"'s turn.`, '7.2');
+  }
+
+  // Enforce mandatory Steps A, B, and C before moving forward
+  if (state.stage === 'rollEvents' && !state.turnState.eventRolled) {
+    return fail('Roll for Random Events (Step A) before advancing to Step B.', '7.2.2');
+  }
+  if (state.stage === 'drawCard' && !state.turnState.cardDrawn) {
+    return fail('Draw a Diplomacy Card (Step B) before advancing to Step C.', '7.2.3');
+  }
+  if (state.stage === 'diplomacy' && !state.turnState.diplomacyDone) {
+    return fail('Conduct a diplomatic action or skip diplomacy (Step C) before advancing.', '7.2.4');
   }
 
   const currentIdx = TURN_STAGES.indexOf(state.stage);
@@ -136,70 +271,86 @@ export function endPlayerTurn(state: GameState, playerId: PlayerId): DomainResul
     return fail('Player turn can only end after reaching the combat stage (Step F).', '7.2.7');
   }
 
+  const unresolvedAttacks = state.turnState.declaredAttacks.filter((a) => !a.resolved);
+  if (unresolvedAttacks.length > 0) {
+    return fail(
+      `Resolve all ${unresolvedAttacks.length} declared attack(s) before ending your turn.`,
+      '25.5',
+    );
+  }
+
+  // Withdraw any kingdoms deactivated during this turn
+  const cleaned = withdrawDeactivatedFactions(state);
+
   // Advance to the next non-eliminated player in this round's order
-  let nextTurnIndex = state.turnOrderIndex + 1;
+  let nextTurnIndex = cleaned.turnOrderIndex + 1;
   while (
-    nextTurnIndex < state.roundOrder.length &&
-    state.players[state.roundOrder[nextTurnIndex]!]!.eliminated
+    nextTurnIndex < cleaned.roundOrder.length &&
+    cleaned.players[cleaned.roundOrder[nextTurnIndex]!]!.eliminated
   ) {
     nextTurnIndex += 1;
   }
 
-  if (nextTurnIndex < state.roundOrder.length) {
-    const nextPlayerId = state.roundOrder[nextTurnIndex]!;
-    const nextCounters = resetPlayerCountersForTurn(state.counters, nextPlayerId);
+  if (nextTurnIndex < cleaned.roundOrder.length) {
+    const nextPlayerId = cleaned.roundOrder[nextTurnIndex]!;
+    const nextCounters = resetPlayerCountersForTurn(cleaned.counters, nextPlayerId);
     const logEntry = {
-      id: state.nextLogId,
-      round: state.round,
+      id: cleaned.nextLogId,
+      round: cleaned.round,
       playerId: nextPlayerId,
       stage: 'rollEvents' as const,
-      message: `${state.players[playerId]!.name} ended their turn. Now ${state.players[nextPlayerId]!.name}'s turn (Round ${state.round}).`,
+      message: `${cleaned.players[playerId]!.name} ended their turn. Now ${cleaned.players[nextPlayerId]!.name}'s turn (Round ${cleaned.round}).`,
       ruleRef: '7.2',
     };
 
-    return ok({
-      ...state,
-      revision: state.revision + 1,
+    const nextState: GameState = {
+      ...cleaned,
+      revision: cleaned.revision + 1,
       turnOrderIndex: nextTurnIndex,
       stage: 'rollEvents',
+      turnState: createFreshTurnStepState(),
       counters: nextCounters,
-      log: [...state.log, logEntry],
-      nextLogId: state.nextLogId + 1,
-    });
+      log: [...cleaned.log, logEntry],
+      nextLogId: cleaned.nextLogId + 1,
+    };
+
+    return ok(applyTrollRegeneration(nextState, nextPlayerId));
   }
 
   // All eligible players completed this round (Rule 7.3)
-  const eligiblePlayers = state.playerIds.filter((pid) => !state.players[pid]!.eliminated);
-  if (state.round >= MAX_ROUNDS || eligiblePlayers.length === 0) {
-    const summary = computeFinalRankings(state);
+  const eligiblePlayers = cleaned.playerIds.filter((pid) => !cleaned.players[pid]!.eliminated);
+  if (cleaned.round >= MAX_ROUNDS || eligiblePlayers.length === 0) {
+    const summary = computeFinalRankings(cleaned);
     const logEntry = {
-      id: state.nextLogId,
-      round: state.round,
+      id: cleaned.nextLogId,
+      round: cleaned.round,
       playerId: null,
       stage: 'gameover' as const,
-      message: `Game over after Round ${state.round}. Winner(s): ${summary.winnerIds.map((id) => state.players[id]!.name).join(', ')}.`,
+      message: `Game over after Round ${cleaned.round}. Winner(s): ${summary.winnerIds.map((id) => cleaned.players[id]!.name).join(', ')}.`,
       ruleRef: '1.7',
     };
 
     return ok({
-      ...state,
-      revision: state.revision + 1,
+      ...cleaned,
+      revision: cleaned.revision + 1,
       phase: 'gameover',
+      turnState: createFreshTurnStepState(),
       gameOver: summary,
-      log: [...state.log, logEntry],
-      nextLogId: state.nextLogId + 1,
+      log: [...cleaned.log, logEntry],
+      nextLogId: cleaned.nextLogId + 1,
     });
   }
 
   // Start next round with fresh randomizer chit draw (Rule 7.1, 7.3)
-  const nextRound = state.round + 1;
-  const orderDraw = shuffle(state.rng, eligiblePlayers);
+  const nextRound = cleaned.round + 1;
+  const recovered = recoverConfusedKingdoms(cleaned, nextRound);
+  const orderDraw = shuffle(recovered.rng, eligiblePlayers);
   const firstPlayerId = orderDraw.value[0]!;
-  const nextCounters = resetPlayerCountersForTurn(state.counters, firstPlayerId);
-  const orderLabel = orderDraw.value.map((pid) => state.players[pid]!.name).join(' → ');
+  const nextCounters = resetPlayerCountersForTurn(recovered.counters, firstPlayerId);
+  const orderLabel = orderDraw.value.map((pid) => recovered.players[pid]!.name).join(' → ');
 
   const logEntry = {
-    id: state.nextLogId,
+    id: recovered.nextLogId,
     round: nextRound,
     playerId: firstPlayerId,
     stage: 'rollEvents' as const,
@@ -207,16 +358,19 @@ export function endPlayerTurn(state: GameState, playerId: PlayerId): DomainResul
     ruleRef: '7.1',
   };
 
-  return ok({
-    ...state,
-    revision: state.revision + 1,
+  const nextRoundState: GameState = {
+    ...recovered,
+    revision: recovered.revision + 1,
     rng: orderDraw.rng,
     round: nextRound,
     roundOrder: orderDraw.value,
     turnOrderIndex: 0,
     stage: 'rollEvents',
+    turnState: createFreshTurnStepState(),
     counters: nextCounters,
-    log: [...state.log, logEntry],
-    nextLogId: state.nextLogId + 1,
-  });
+    log: [...recovered.log, logEntry],
+    nextLogId: recovered.nextLogId + 1,
+  };
+
+  return ok(applyTrollRegeneration(nextRoundState, firstPlayerId));
 }

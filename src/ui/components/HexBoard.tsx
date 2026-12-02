@@ -17,7 +17,8 @@ interface HexBoardProps {
   readonly view: PlayerView;
   readonly catalog: ReferenceCatalog;
   readonly selectedHex: HexCoord | null;
-  readonly highlightedHexKeys: ReadonlySet<string>;
+  readonly highlightedHexCosts: ReadonlyMap<string, number | null>;
+  readonly attackableHexKeys: ReadonlySet<string>;
   readonly onSelectHex: (coord: HexCoord) => void;
 }
 
@@ -44,20 +45,14 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   view,
   catalog,
   selectedHex,
-  highlightedHexKeys,
+  highlightedHexCosts,
+  attackableHexKeys,
   onSelectHex,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [showGrid, setShowGrid] = useState(true);
-  const dragRef = useRef<{
-    active: boolean;
-    moved: boolean;
-    startX: number;
-    startY: number;
-    origPanX: number;
-    origPanY: number;
-  }>({
+  const dragRef = useRef({
     active: false,
     moved: false,
     startX: 0,
@@ -97,9 +92,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   const selectedKey = selectedHex ? hexKey(selectedHex.col, selectedHex.row) : null;
 
   const handleWheel: React.WheelEventHandler<HTMLDivElement> = (event) => {
-    if (event.cancelable) {
-      event.preventDefault();
-    }
+    if (event.cancelable) event.preventDefault();
     const factor = event.deltaY < 0 ? 1.12 : 0.89;
     setZoom((z) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number((z * factor).toFixed(3)))));
   };
@@ -144,6 +137,26 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     setZoom(1);
     setPan({ x: 0, y: 0 });
   };
+
+  // Attack arrows for declared battles in Step F
+  const attackArrows = useMemo(() => {
+    const arrows: Array<{ id: string; x1: number; y1: number; x2: number; y2: number }> = [];
+    for (const atk of view.turnState.declaredAttacks) {
+      if (atk.resolved) continue;
+      const to = mapHexCenter(atk.targetHex.col, atk.targetHex.row, cal);
+      const seenOrigins = new Set<string>();
+      for (const cid of atk.attackerCounterIds) {
+        const c = view.counters[cid];
+        if (!c || c.location.kind !== 'hex') continue;
+        const okKey = hexKey(c.location.col, c.location.row);
+        if (seenOrigins.has(okKey)) continue;
+        seenOrigins.add(okKey);
+        const from = mapHexCenter(c.location.col, c.location.row, cal);
+        arrows.push({ id: `${atk.id}:${okKey}`, x1: from.x, y1: from.y, x2: to.x, y2: to.y });
+      }
+    }
+    return arrows;
+  }, [view.turnState.declaredAttacks, view.counters, cal]);
 
   return (
     <section className="board-stage" aria-label="Minaria Game Board">
@@ -204,6 +217,20 @@ export const HexBoard: React.FC<HexBoardProps> = ({
             role="img"
             aria-label="Map of Minaria"
           >
+            <defs>
+              <marker
+                id="attack-arrow"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#ef4444" />
+              </marker>
+            </defs>
+
             <image
               href={cal.imagePath}
               x={0}
@@ -216,11 +243,13 @@ export const HexBoard: React.FC<HexBoardProps> = ({
             <g className="hex-layer">
               {hexPolygons.map(({ hex, key, points }) => {
                 const isSelected = key === selectedKey;
-                const isHighlighted = highlightedHexKeys.has(key);
+                const isHighlighted = highlightedHexCosts.has(key);
+                const isAttackable = attackableHexKeys.has(key);
                 const cls = [
                   'hex-cell',
                   showGrid ? 'hex-cell--grid' : 'hex-cell--hidden-grid',
                   isHighlighted ? 'hex-cell--highlighted' : '',
+                  isAttackable ? 'hex-cell--attackable' : '',
                   isSelected ? 'hex-cell--selected' : '',
                 ]
                   .filter(Boolean)
@@ -232,10 +261,53 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                     className={cls}
                     data-hex={key}
                     data-highlighted={isHighlighted ? 'true' : undefined}
+                    data-attackable={isAttackable ? 'true' : undefined}
                     onClick={() => handleHexClick(hex.col, hex.row)}
                   />
                 );
               })}
+            </g>
+
+            {/* Movement cost labels on reachable hexes */}
+            <g className="cost-layer">
+              {Array.from(highlightedHexCosts.entries()).map(([key, cost]) => {
+                if (cost === null) return null;
+                const [cs, rs] = key.split(',');
+                const center = mapHexCenter(Number(cs), Number(rs), cal);
+                return (
+                  <text
+                    key={key}
+                    x={center.x}
+                    y={center.y + 5}
+                    textAnchor="middle"
+                    fontSize={13}
+                    fontWeight={800}
+                    fill="#ecfdf5"
+                    stroke="#064e3b"
+                    strokeWidth={3}
+                    paintOrder="stroke"
+                  >
+                    {cost}
+                  </text>
+                );
+              })}
+            </g>
+
+            {/* Declared attack arrows */}
+            <g className="arrow-layer">
+              {attackArrows.map((a) => (
+                <line
+                  key={a.id}
+                  x1={a.x1}
+                  y1={a.y1}
+                  x2={a.x2}
+                  y2={a.y2}
+                  stroke="#ef4444"
+                  strokeWidth={4}
+                  strokeDasharray="8 4"
+                  markerEnd="url(#attack-arrow)"
+                />
+              ))}
             </g>
 
             <g className="counter-layer">
@@ -279,7 +351,14 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                       {counterGlyph(counters)}
                     </text>
                     {hasMonarch && combatCount > 0 && (
-                      <circle cx={-12} cy={-12} r={5} fill="#fbbf24" stroke="#0f172a" strokeWidth={1.2} />
+                      <circle
+                        cx={-12}
+                        cy={-12}
+                        r={5}
+                        fill="#fbbf24"
+                        stroke="#0f172a"
+                        strokeWidth={1.2}
+                      />
                     )}
                     <g transform="translate(12, 12)">
                       <circle r={9.5} fill="#0f172a" stroke="#f8fafc" strokeWidth={1.4} />

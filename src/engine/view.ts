@@ -8,10 +8,7 @@ import { getActivePlayerId } from './rules/turns';
  * - Remaining diplomacy deck order, unused personalities, and PRNG internal state are omitted.
  */
 export function getPlayerView(state: GameState, viewerPlayerId: PlayerId): PlayerView {
-  const players: Record<
-    PlayerId,
-    PlayerView['players'][PlayerId]
-  > = {};
+  const players: Record<PlayerId, PlayerView['players'][PlayerId]> = {};
 
   for (const pid of state.playerIds) {
     const p = state.players[pid]!;
@@ -42,11 +39,13 @@ export function getPlayerView(state: GameState, viewerPlayerId: PlayerId): Playe
     roundOrder: state.roundOrder,
     activePlayerId: getActivePlayerId(state),
     stage: state.stage,
+    turnState: state.turnState,
     players,
     playerIds: state.playerIds,
     factions,
     counters: state.counters,
     castles: state.castles,
+    activeSieges: state.activeSieges,
     diplomacyDeckCount: state.diplomacyDeck.length,
     diplomacyDiscard: state.diplomacyDiscard,
     pendingDecision: pending,

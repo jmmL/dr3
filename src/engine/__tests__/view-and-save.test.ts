@@ -78,18 +78,16 @@ describe('PlayerView hidden info, Persistence & Safe Undo', () => {
     if (!restored.ok) return;
     expect(restored.value).toEqual(init.value);
 
-    // Reject legacy v2 prototype save with a clear message
     const legacy = deserializeSave(JSON.stringify({ version: 2, state: {} }), catalog);
     expect(legacy.ok).toBe(false);
     if (!legacy.ok) {
       expect(legacy.reason).toContain('legacy prototype save');
     }
 
-    // Reject corrupted JSON
     expect(deserializeSave('{not json', catalog).ok).toBe(false);
   });
 
-  it('allows undoing deterministic stage advances but clears undo history when RNG advances', () => {
+  it('allows undoing deterministic moves but clears undo history when RNG advances', () => {
     const init = createInitialGameState(
       {
         seed: 'undo-boundary',
@@ -103,38 +101,27 @@ describe('PlayerView hidden info, Persistence & Safe Undo', () => {
     expect(init.ok).toBe(true);
     if (!init.ok) return;
 
-    const state = init.value;
-    let history = createUndoHistory();
-    const first = getActivePlayerId(state)!;
+    const base = {
+      ...init.value,
+      stage: 'siegeResolution' as const,
+      turnState: { ...init.value.turnState, eventRolled: true, cardDrawn: true, diplomacyDone: true },
+    };
+    const first = getActivePlayerId(base)!;
 
-    // Deterministic stage advance is undoable
-    const step1 = applyAction(state, { type: 'advanceStage', playerId: first }, catalog);
+    // Deterministic stage advance (Step D -> Step E) is undoable
+    let history = createUndoHistory();
+    const step1 = applyAction(base, { type: 'advanceStage', playerId: first }, catalog);
     expect(step1.ok).toBe(true);
     if (!step1.ok) return;
-    history = recordUndoTransition(history, state, step1.value);
+    history = recordUndoTransition(history, base, step1.value);
     expect(history.past).toHaveLength(1);
+    expect(popUndo(history)?.state).toEqual(base);
 
-    const undone = popUndo(history);
-    expect(undone?.state).toEqual(state);
-
-    // Advance through the entire Round 1 (ending Round 1 reshuffles roundOrder via RNG)
-    let cur = state;
-    history = createUndoHistory();
-    while (cur.round === 1) {
-      const actor = getActivePlayerId(cur)!;
-      const action =
-        cur.stage === 'combat'
-          ? ({ type: 'endPlayerTurn', playerId: actor } as const)
-          : ({ type: 'advanceStage', playerId: actor } as const);
-      const next = applyAction(cur, action, catalog);
-      expect(next.ok).toBe(true);
-      if (!next.ok) return;
-      history = recordUndoTransition(history, cur, next.value);
-      cur = next.value;
-    }
-
-    expect(cur.round).toBe(2);
-    // RNG advanced at round transition, so undo stack was automatically cleared
-    expect(history.past).toHaveLength(0);
+    // Rolling random events consumes RNG -> undo stack must clear!
+    const rolled = applyAction(init.value, { type: 'rollRandomEvent', playerId: first }, catalog);
+    expect(rolled.ok).toBe(true);
+    if (!rolled.ok) return;
+    const afterRng = recordUndoTransition(history, init.value, rolled.value);
+    expect(afterRng.past).toHaveLength(0);
   });
 });

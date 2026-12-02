@@ -254,12 +254,20 @@ button:disabled {
   stroke-width: 2.5;
 }
 
+.hex-cell--attackable {
+  fill: rgba(239, 68, 68, 0.34);
+  stroke: #ef4444;
+  stroke-width: 3;
+}
+
 .hex-cell--selected {
   fill: rgba(250, 204, 21, 0.28);
   stroke: #facc15;
   stroke-width: 3;
 }
 
+.cost-layer,
+.arrow-layer,
 .counter-layer {
   pointer-events: none;
 }
@@ -410,6 +418,64 @@ button:disabled {
 .tag--danger {
   background: rgba(239, 68, 68, 0.22);
   color: #fca5a5;
+}
+
+.tag--card {
+  background: rgba(234, 179, 8, 0.16);
+  border: 1px solid rgba(234, 179, 8, 0.35);
+  color: #fef08a;
+  text-transform: none;
+}
+
+.action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.action-stack select {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0.45rem 0.55rem;
+  font-size: 0.84rem;
+}
+
+.btn-row {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.btn-row > button {
+  flex: 1;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+
+.event-card {
+  padding: 0.5rem 0.6rem;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  margin-bottom: 0.55rem;
+  font-size: 0.84rem;
+}
+
+.event-card p {
+  margin: 0.25rem 0 0;
+}
+
+.mini-label {
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 
 .castle-box {
