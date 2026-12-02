@@ -6,21 +6,21 @@ Living backlog for the `codex/v2-clean-rebuild` pure-TypeScript implementation o
 
 ## Epic 1 — Map Viewport, Display, Pan/Zoom & Tabletop UX Redesign
 
-- [ ] **Smooth Pan & Zoom Map Canvas**
+- [x] **Smooth Pan & Zoom Map Canvas**
   - Zoom-to-cursor mouse wheel zoom (instead of scaling only around viewport center).
   - Smooth free panning at all zoom levels (including 100%) with sensible overscroll bounds so the map never gets lost off-screen.
   - Touch pinch-to-zoom and single-finger pan for tablet/mobile browsers.
-  - Keyboard shortcuts (`+` / `-` zoom, `0` fit-to-screen, arrow keys to pan) and a `"Center on Active Stack"` button.
-  - Floating translucent map controls overlay so the map fills the full canvas without an extra toolbar row stealing height.
-- [ ] **Layout & Responsiveness Redesign**
-  - Compact single-row top HUD bar (Round, Active Player, Stage Stepper, Save/Load/Undo/New Game menu) to maximize vertical board space.
-  - Collapsible / tabbed right-hand sidebar (`Action`, `Inspector`, `Kingdoms`, `Chronicle`) so desktop/laptop viewports dedicate ~75–80% of the screen to Minaria.
-  - Clean mobile/tablet responsive layout (map pinned at top + swipeable/collapsible bottom drawer instead of awkward vertical scroll stacking).
-  - Upgraded tabletop visual design: warm parchment/slate palette harmonizing with the printed Minaria map, refined typography, crisp panel hierarchy, and clear active-turn feedback.
-- [ ] **Enhanced Board & Counter Legibility**
-  - Hover path-preview line during Step E Movement showing the exact step-by-step hex route and per-hex terrain cost tooltip.
-  - Distinct heraldic counter chits differentiating Friendly Home, Friendly Ally, Mercenary, and Enemy stacks (plus non-color-only markers for accessibility).
-  - Subtle on-map overlays for active sieges, plundered castles, and embarked fleet cargo indicators.
+  - Keyboard shortcuts (`+` / `-` zoom, `0` fit-to-screen, `G` grid toggle, arrow keys to pan) and a `"Center"` active-stack button.
+  - Floating bottom-left segmented map controls overlay so the map fills the full canvas without an extra toolbar row stealing height.
+- [x] **Layout & Responsiveness Redesign**
+  - Compact `44px` single-row top HUD bar (Round, Active Player, Stage Stepper, Undo, Save/Load/Import/Export/New Game menu, Drawer toggle) to maximize vertical board space.
+  - Collapsible 3-tab right-hand drawer (`Inspect`, `Realms`, `Chronicle`) with pinned active step card so desktop/laptop viewports dedicate ~75–80% of the screen to Minaria.
+  - Clean mobile/tablet responsive layout (map pinned at top + collapsible bottom drawer instead of awkward vertical scroll stacking).
+  - Upgraded tabletop visual design: restrained flat matte neutral charcoal chrome harmonizing with the printed Minaria map, geometric SVG iconography (zero Unicode emojis), crisp panel hierarchy, and clear active-turn feedback.
+- [x] **Enhanced Board & Counter Legibility**
+  - Hover path-preview polyline during Step E Movement showing the exact step-by-step hex route and dynamic terrain/cost/stop tooltip.
+  - Distinct die-cut cardboard counter chits differentiating Friendly Home, Friendly Ally (dashed inner frame), Mercenary (corner diamond), and Enemy stacks (plus contrast-aware silhouettes and stack-depth cards).
+  - Subtle on-map overlays for active sieges (dashed crimson ring), plundered castles (`RAZED` tag), and embarked fleet cargo indicators (`+N` badge).
   - Filterable Chronicle log (All / Combat / Diplomacy / Events) with inline rulebook citations.
 
 ---

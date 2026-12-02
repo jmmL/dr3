@@ -13,7 +13,11 @@ import {
   listEligibleRegularReplacements,
   listFriendlyMercenaryPlacementHexes,
 } from '@/engine/rules/events';
-import { findReachableHexes, getCountersAtHex } from '@/engine/map/pathfinding';
+import {
+  findReachableHexes,
+  getCountersAtHex,
+  type ReachableDestination,
+} from '@/engine/map/pathfinding';
 import { canCounterMoveThisTurn } from '@/engine/rules/movement';
 import { evaluateSiegeRequirements } from '@/engine/rules/siege';
 import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
@@ -125,24 +129,19 @@ export function useGameSession() {
     setSelectedCounterIds([]);
   }, [state.stage, state.round, activePlayerId]);
 
-  const reachableMap = useMemo(() => {
+  const reachableDestinations = useMemo(() => {
     if (!isHumanTurn || state.stage !== 'movement' || state.pendingDecisions.length > 0) {
-      return new Map<string, number>();
+      return new Map<string, ReachableDestination>();
     }
     const counters = selectedCounterIds
       .map((id) => state.counters[id])
       .filter((c): c is Counter => Boolean(c && canCounterMoveThisTurn(state, c, HUMAN_PLAYER_ID).ok));
-    if (counters.length === 0) return new Map<string, number>();
+    if (counters.length === 0) return new Map<string, ReachableDestination>();
     const hasFleet = counters.some((c) => c.type === 'fleet');
     const hasLand = counters.some((c) => c.type !== 'fleet');
-    if (hasFleet && hasLand) return new Map<string, number>();
+    if (hasFleet && hasLand) return new Map<string, ReachableDestination>();
 
-    const found = findReachableHexes(state, catalog, HUMAN_PLAYER_ID, counters);
-    const out = new Map<string, number>();
-    for (const [k, dest] of found.entries()) {
-      out.set(k, dest.cost);
-    }
-    return out;
+    return findReachableHexes(state, catalog, HUMAN_PLAYER_ID, counters);
   }, [isHumanTurn, state, selectedCounterIds, catalog]);
 
   const highlightedHexCosts = useMemo(() => {
@@ -161,9 +160,11 @@ export function useGameSession() {
       for (const coord of pending.legalDestinations) map.set(hexKey(coord.col, coord.row), null);
       return map;
     }
-    for (const [k, cost] of reachableMap.entries()) map.set(k, cost);
+    for (const [k, dest] of reachableDestinations.entries()) {
+      map.set(k, dest.cost);
+    }
     return map;
-  }, [view.pendingDecision, reachableMap, catalog]);
+  }, [view.pendingDecision, reachableDestinations, catalog]);
 
   const attackableHexKeys = useMemo(() => {
     const keys = new Set<string>();
@@ -199,6 +200,18 @@ export function useGameSession() {
     return keys;
   }, [isHumanTurn, state, selectedCounterIds, catalog]);
 
+  const focusHex = useMemo<HexCoord>(() => {
+    if (selectedHex) return selectedHex;
+    const humanFaction = state.players[HUMAN_PLAYER_ID]!.homeFactionId;
+    const monarch = Object.values(state.counters).find(
+      (c) => c.factionId === humanFaction && c.type === 'monarch' && c.location.kind === 'hex',
+    );
+    if (monarch?.location.kind === 'hex') {
+      return { col: monarch.location.col, row: monarch.location.row };
+    }
+    return catalog.factions.get(humanFaction)!.capitalCoord;
+  }, [selectedHex, state.players, state.counters, catalog.factions]);
+
   const handleSelectHex = useCallback(
     (coord: HexCoord) => {
       const clickedKey = hexKey(coord.col, coord.row);
@@ -217,7 +230,7 @@ export function useGameSession() {
         isHumanTurn &&
         state.stage === 'movement' &&
         selectedCounterIds.length > 0 &&
-        reachableMap.has(clickedKey)
+        reachableDestinations.has(clickedKey)
       ) {
         dispatchAction(
           {
@@ -265,7 +278,7 @@ export function useGameSession() {
         setSelectedCounterIds(autoPick.map((c) => c.id));
       }
     },
-    [state, isHumanTurn, selectedCounterIds, reachableMap, attackableHexKeys, dispatchAction],
+    [state, isHumanTurn, selectedCounterIds, reachableDestinations, attackableHexKeys, dispatchAction],
   );
 
   const eligibleSiegeCastles = useMemo(() => {
@@ -348,7 +361,9 @@ export function useGameSession() {
     canUndo: undoHistory.past.length > 0 && isHumanTurn,
     selectedHex,
     selectedCounterIds,
+    focusHex,
     statusMessage,
+    reachableDestinations,
     highlightedHexCosts,
     attackableHexKeys,
     eligibleSiegeCastles,

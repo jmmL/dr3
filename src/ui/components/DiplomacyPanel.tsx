@@ -63,8 +63,8 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
 
   if (view.turnState.diplomacyDone) {
     return (
-      <section className="panel panel--accent" data-testid="stage-diplomacy-panel">
-        <h2>Step C — Diplomacy Complete</h2>
+      <section className="command-card" data-testid="stage-diplomacy-panel">
+        <div className="command-title">Step C — Diplomacy Complete</div>
         <p className="muted">Your ambassador has returned from this turn&apos;s mission.</p>
         <button
           type="button"
@@ -82,8 +82,8 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
   const effectiveCard = hand.includes(dipCard) ? dipCard : '';
 
   return (
-    <section className="panel panel--accent" data-testid="stage-diplomacy-panel">
-      <h2>Step C — Conduct Diplomacy</h2>
+    <section className="command-card" data-testid="stage-diplomacy-panel">
+      <div className="command-title">Step C — Conduct Diplomacy</div>
       <div className="action-stack">
         <select
           aria-label="Diplomatic function"
@@ -114,7 +114,7 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
               const pen = f.diplomaticPenalties[humanPlayerId] ?? 0;
               return (
                 <option key={f.id} value={f.id}>
-                  {def.coatOfArms} {def.name} ({pName}
+                  {def.name} ({pName}
                   {pen > 0 ? `, -${pen} pen` : ''})
                 </option>
               );
@@ -124,7 +124,7 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
               const def = catalog.factions.get(f.id)!;
               return (
                 <option key={f.id} value={f.id}>
-                  {def.coatOfArms} {def.name}
+                  {def.name}
                 </option>
               );
             })}

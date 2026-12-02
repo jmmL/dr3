@@ -1,6 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type {
-  Counter,
   CounterId,
   GameAction,
   HexCoord,
@@ -8,9 +7,12 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
-import { getHex } from '@/engine/map/hex-grid';
-import { formatHexLabel } from '@/ui/map-calibration';
 import { StageActionPanel } from './StageActionPanel';
+import { HexInspectorSection } from './HexInspectorSection';
+import { ScrollIcon } from './Icons';
+
+type DrawerTab = 'inspect' | 'realms' | 'chronicle';
+type LogFilter = 'all' | 'events' | 'diplomacy' | 'combat';
 
 interface SidebarProps {
   readonly view: PlayerView;
@@ -47,288 +49,236 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectAllInHex,
   onDispatch,
 }) => {
-  const hexData = selectedHex ? getHex(catalog.map, selectedHex.col, selectedHex.row) : undefined;
-  const castle = hexData?.cityId ? view.castles[hexData.cityId] : undefined;
+  const [activeTab, setActiveTab] = useState<DrawerTab>('inspect');
+  const [logFilter, setLogFilter] = useState<LogFilter>('all');
+
   const humanPlayer = view.players[humanPlayerId]!;
   const myHand = humanPlayer.hand ?? [];
-
-  const countersInSelectedHex: Counter[] = selectedHex
-    ? Object.values(view.counters).filter(
-        (c) =>
-          c.location.kind === 'hex' &&
-          c.location.col === selectedHex.col &&
-          c.location.row === selectedHex.row,
-      )
-    : [];
-
-  const mySelectableInHex = countersInSelectedHex.filter(
-    (c) => c.ownerPlayerId === humanPlayerId && c.type !== 'ambassador',
-  );
-  const canToggleCastle =
-    isHumanTurn &&
-    view.stage === 'movement' &&
-    castle &&
-    !castle.plundered &&
-    castle.controlledByPlayerId === humanPlayerId &&
-    selectedCounterIds.length > 0 &&
-    selectedCounterIds.every((id) => mySelectableInHex.some((c) => c.id === id));
-
   const neutralOrAlliedFactions = catalog.factionOrder
     .map((id) => view.factions[id]!)
     .filter((f) => f.status !== 'player');
 
+  const filteredLog = [...view.log].reverse().filter((entry) => {
+    if (logFilter === 'all') return true;
+    if (logFilter === 'events') return entry.stage === 'rollEvents';
+    if (logFilter === 'diplomacy') return entry.stage === 'diplomacy' || entry.stage === 'drawCard';
+    return entry.stage === 'combat' || entry.stage === 'siegeResolution';
+  });
+
   return (
-    <aside className="sidebar" aria-label="Game Inspector and Log">
-      {statusMessage && (
-        <div className="status-banner" role="status" data-testid="status-banner">
-          {statusMessage}
-        </div>
-      )}
+    <aside className="drawer" aria-label="Game Inspector and Log" data-testid="side-drawer">
+      <div className="drawer-pinned">
+        {statusMessage && (
+          <div className="status-banner" role="status" data-testid="status-banner">
+            {statusMessage}
+          </div>
+        )}
 
-      <StageActionPanel
-        view={view}
-        catalog={catalog}
-        humanPlayerId={humanPlayerId}
-        isHumanTurn={isHumanTurn}
-        selectedCounterIds={selectedCounterIds}
-        eligibleSiegeCastles={eligibleSiegeCastles}
-        eligibleRegularReplacements={eligibleRegularReplacements}
-        eligibleMercenaryReserves={eligibleMercenaryReserves}
-        friendlyCastleHexes={friendlyCastleHexes}
-        friendlyPortHexes={friendlyPortHexes}
-        onDispatch={onDispatch}
-      />
+        <StageActionPanel
+          view={view}
+          catalog={catalog}
+          humanPlayerId={humanPlayerId}
+          isHumanTurn={isHumanTurn}
+          selectedCounterIds={selectedCounterIds}
+          eligibleSiegeCastles={eligibleSiegeCastles}
+          eligibleRegularReplacements={eligibleRegularReplacements}
+          eligibleMercenaryReserves={eligibleMercenaryReserves}
+          friendlyCastleHexes={friendlyCastleHexes}
+          friendlyPortHexes={friendlyPortHexes}
+          onDispatch={onDispatch}
+        />
 
-      {view.phase === 'gameover' && view.gameOver && (
-        <section className="panel panel--accent" data-testid="gameover-panel">
-          <h2>Final Standings (Round {view.gameOver.finalRound})</h2>
-          <ol className="rankings-list">
-            {view.gameOver.rankings.map((entry) => {
-              const p = view.players[entry.playerId]!;
-              const f = catalog.factions.get(entry.factionId)!;
-              return (
-                <li key={entry.playerId}>
-                  <strong>#{entry.rank}</strong> {f.coatOfArms} {p.name} ({f.name}) —{' '}
-                  {entry.victoryPoints} VP
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      )}
+        {view.phase === 'gameover' && view.gameOver && (
+          <section className="section-block" data-testid="gameover-panel">
+            <h2 className="section-heading">Final Standings — Round {view.gameOver.finalRound}</h2>
+            <ol className="data-list">
+              {view.gameOver.rankings.map((entry) => {
+                const p = view.players[entry.playerId]!;
+                const f = catalog.factions.get(entry.factionId)!;
+                return (
+                  <li key={entry.playerId} className="data-row">
+                    <span>
+                      <strong>#{entry.rank}</strong>{' '}
+                      <span className="faction-swatch" style={{ backgroundColor: f.color }} />{' '}
+                      {p.name} ({f.name})
+                    </span>
+                    <span className="num">{entry.victoryPoints} VP</span>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        )}
+      </div>
 
-      <section className="panel" data-testid="hex-inspector">
-        <h2>Hex Inspector</h2>
-        {!selectedHex || !hexData ? (
-          <p className="muted">Click any hex on the map to inspect terrain, castles, and counters.</p>
-        ) : (
-          <div className="inspector-body">
-            <div className="inspector-title">
-              <strong>{hexData.name ?? 'Open Minaria'}</strong>
-              <span className="muted">{formatHexLabel(hexData.col, hexData.row)}</span>
-            </div>
-            <div className="inspector-tags">
-              {hexData.kingdom && (
-                <span className="tag">
-                  Realm: {catalog.factions.get(hexData.kingdom)?.name ?? hexData.kingdom}
-                </span>
-              )}
-              {hexData.terrains.map((t) => (
-                <span key={t} className="tag">
-                  {t.replace('_', ' ')}
-                </span>
-              ))}
-            </div>
-            {castle && (
-              <div className="castle-box">
-                <strong>
-                  {castle.isRoyal ? '👑 Royal Castle' : '🏰 Castle'} — Defense{' '}
-                  {castle.intrinsicDefense}
-                </strong>
-                {castle.isPort && <span className="tag">⚓ Port</span>}
-                {castle.plundered && <span className="tag tag--danger">Plundered</span>}
+      <div className="drawer-tabs" role="tablist" aria-label="Sidebar sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'inspect'}
+          className={`tab-btn ${activeTab === 'inspect' ? 'tab-btn--active' : ''}`}
+          data-testid="tab-inspect"
+          onClick={() => setActiveTab('inspect')}
+        >
+          Inspect
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'realms'}
+          className={`tab-btn ${activeTab === 'realms' ? 'tab-btn--active' : ''}`}
+          data-testid="tab-realms"
+          onClick={() => setActiveTab('realms')}
+        >
+          Realms
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'chronicle'}
+          className={`tab-btn ${activeTab === 'chronicle' ? 'tab-btn--active' : ''}`}
+          data-testid="tab-chronicle"
+          onClick={() => setActiveTab('chronicle')}
+        >
+          Chronicle ({view.log.length})
+        </button>
+      </div>
+
+      <div className="drawer-body">
+        {activeTab === 'inspect' && (
+          <>
+            <HexInspectorSection
+              view={view}
+              catalog={catalog}
+              humanPlayerId={humanPlayerId}
+              isHumanTurn={isHumanTurn}
+              selectedHex={selectedHex}
+              selectedCounterIds={selectedCounterIds}
+              onToggleCounterSelection={onToggleCounterSelection}
+              onSelectAllInHex={onSelectAllInHex}
+              onDispatch={onDispatch}
+            />
+
+            <section className="section-block" data-testid="hand-panel">
+              <div className="section-header-row">
+                <h2 className="section-heading">Your Diplomacy Hand ({myHand.length})</h2>
+                <span className="muted num">Deck {view.diplomacyDeckCount}</span>
               </div>
-            )}
-            {countersInSelectedHex.length === 0 ? (
-              <p className="muted">No deployed counters in this hex.</p>
-            ) : (
-              <>
-                {mySelectableInHex.length > 1 && (view.stage === 'movement' || view.stage === 'combat') && (
-                  <div className="btn-row" style={{ marginBottom: '0.4rem' }}>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() => onSelectAllInHex(mySelectableInHex.map((c) => c.id))}
-                    >
-                      Select All ({mySelectableInHex.length})
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() => onSelectAllInHex([])}
-                    >
-                      Clear
-                    </button>
-                  </div>
-                )}
-                <ul className="counter-list">
-                  {countersInSelectedHex.map((c) => {
-                    const isMine = c.ownerPlayerId === humanPlayerId && c.type !== 'ambassador';
-                    const isSelected = selectedCounterIds.includes(c.id);
-                    const insideLabel =
-                      c.location.kind === 'hex' && c.location.insideCastle ? ' [In Castle]' : '';
+              {myHand.length === 0 ? (
+                <p className="muted">No diplomacy cards in hand.</p>
+              ) : (
+                <ul className="data-list">
+                  {myHand.map((cid) => {
+                    const card = catalog.diplomacyById.get(cid);
                     return (
-                      <li key={c.id} className="counter-item">
-                        <label className="check-row" style={{ flex: 1 }}>
-                          {isMine && (view.stage === 'movement' || view.stage === 'combat') && (
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => onToggleCounterSelection(c.id)}
-                            />
-                          )}
-                          <span>
-                            <strong>{c.name}</strong> ({c.type}){insideLabel}
-                          </span>
-                        </label>
-                        <span className="muted">
-                          MP {c.movementRemaining}/{c.movementAllowance}
+                      <li key={cid} className="data-row">
+                        <span className="check-row">
+                          <ScrollIcon size={13} className="unit-icon" />
+                          <span>{card?.name ?? cid}</span>
                         </span>
+                        <span className="num">+{card?.bonus ?? 0}</span>
                       </li>
                     );
                   })}
                 </ul>
-                {canToggleCastle && (
-                  <div className="btn-row" style={{ marginTop: '0.45rem' }}>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() =>
-                        onDispatch(
-                          {
-                            type: 'toggleCastlePosition',
-                            playerId: humanPlayerId,
-                            counterIds: selectedCounterIds,
-                            insideCastle: true,
-                          },
-                          true,
-                        )
-                      }
-                    >
-                      Enter Castle
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost"
-                      onClick={() =>
-                        onDispatch(
-                          {
-                            type: 'toggleCastlePosition',
-                            playerId: humanPlayerId,
-                            counterIds: selectedCounterIds,
-                            insideCastle: false,
-                          },
-                          true,
-                        )
-                      }
-                    >
-                      Move Outside
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+              )}
+            </section>
+          </>
         )}
-      </section>
 
-      <section className="panel" data-testid="hand-panel">
-        <h2>Your Diplomacy Hand ({myHand.length})</h2>
-        {myHand.length === 0 ? (
-          <p className="muted">No diplomacy cards in hand yet.</p>
-        ) : (
-          <div className="inspector-tags">
-            {myHand.map((cid) => {
-              const card = catalog.diplomacyById.get(cid);
-              return (
-                <span key={cid} className="tag tag--card">
-                  🃏 {card?.name ?? cid}
+        {activeTab === 'realms' && (
+          <>
+            <section className="section-block">
+              <div className="section-header-row">
+                <h2 className="section-heading">Turn Order &amp; Standings</h2>
+                <span className="muted num">
+                  Deck {view.diplomacyDeckCount} · Disc {view.diplomacyDiscard.length}
                 </span>
-              );
-            })}
-          </div>
+              </div>
+              <ul className="data-list">
+                {view.roundOrder.map((pid, idx) => {
+                  const p = view.players[pid]!;
+                  const f = catalog.factions.get(p.homeFactionId)!;
+                  const isActive = view.activePlayerId === pid;
+                  return (
+                    <li
+                      key={pid}
+                      className={`data-row ${isActive ? 'data-row--selected' : ''}`}
+                      data-testid={`player-row-${pid}`}
+                    >
+                      <span className="check-row">
+                        <span className="order-num num">{idx + 1}</span>
+                        <span className="faction-swatch" style={{ backgroundColor: f.color }} />
+                        <span>
+                          {p.name} <span className="muted">({f.name})</span>
+                        </span>
+                      </span>
+                      <span className="num muted">
+                        {p.victoryPoints} VP · {p.handCount}c
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+
+            <section className="section-block">
+              <h2 className="section-heading">
+                Non-Player Kingdoms ({neutralOrAlliedFactions.length})
+              </h2>
+              <ul className="data-list">
+                {neutralOrAlliedFactions.map((f) => {
+                  const def = catalog.factions.get(f.id)!;
+                  const personality =
+                    f.personalityRevealed && f.personalityCardId !== null
+                      ? catalog.personalityById.get(f.personalityCardId)?.name
+                      : 'Hidden';
+                  const allyTag =
+                    f.status === 'allied' && f.controllerPlayerId
+                      ? `Ally: ${view.players[f.controllerPlayerId]?.name}`
+                      : f.status;
+                  return (
+                    <li key={f.id} className="data-row">
+                      <span className="check-row">
+                        <span className="faction-swatch" style={{ backgroundColor: def.color }} />
+                        <span>{def.name}</span>
+                      </span>
+                      <span className="muted">
+                        {allyTag} · {personality}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          </>
         )}
-      </section>
 
-      <section className="panel">
-        <h2>Players &amp; Turn Order</h2>
-        <ul className="player-list">
-          {view.roundOrder.map((pid, idx) => {
-            const p = view.players[pid]!;
-            const f = catalog.factions.get(p.homeFactionId)!;
-            const isActive = view.activePlayerId === pid;
-            return (
-              <li
-                key={pid}
-                className={`player-row ${isActive ? 'player-row--active' : ''}`}
-                data-testid={`player-row-${pid}`}
-              >
-                <span className="order-badge">{idx + 1}</span>
-                <span className="faction-swatch" style={{ backgroundColor: f.color }} />
-                <span className="player-name">
-                  {f.coatOfArms} {p.name} ({f.name})
-                </span>
-                <span className="player-meta">
-                  {p.victoryPoints} VP · {p.handCount} cards
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-        <div className="deck-summary">
-          <span>Diplomacy Deck: {view.diplomacyDeckCount}</span>
-          <span>Discard: {view.diplomacyDiscard.length}</span>
-        </div>
-      </section>
-
-      <section className="panel">
-        <h2>Non-Player Kingdoms ({neutralOrAlliedFactions.length})</h2>
-        <ul className="neutral-list">
-          {neutralOrAlliedFactions.map((f) => {
-            const def = catalog.factions.get(f.id)!;
-            const personality =
-              f.personalityRevealed && f.personalityCardId !== null
-                ? catalog.personalityById.get(f.personalityCardId)?.name
-                : 'Hidden';
-            const allyTag =
-              f.status === 'allied' && f.controllerPlayerId
-                ? `Allied (${view.players[f.controllerPlayerId]?.name})`
-                : f.status;
-            return (
-              <li key={f.id} className="neutral-row">
-                <span>
-                  <span className="faction-swatch" style={{ backgroundColor: def.color }} />{' '}
-                  {def.name}
-                </span>
-                <span className="muted">
-                  {allyTag} · {personality}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      <section className="panel">
-        <h2>Chronicle</h2>
-        <ol className="log-list" data-testid="game-log">
-          {[...view.log].reverse().slice(0, 30).map((entry) => (
-            <li key={entry.id}>
-              <span className="log-round">R{entry.round}</span> {entry.message}
-            </li>
-          ))}
-        </ol>
-      </section>
+        {activeTab === 'chronicle' && (
+          <section className="section-block">
+            <div className="filter-bar">
+              {(['all', 'events', 'diplomacy', 'combat'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={`filter-btn ${logFilter === f ? 'filter-btn--active' : ''}`}
+                  onClick={() => setLogFilter(f)}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+            <ol className="log-list" data-testid="game-log">
+              {filteredLog.slice(0, 60).map((entry) => (
+                <li key={entry.id} className="log-entry">
+                  <span className="log-round num">R{entry.round}</span>
+                  <span>{entry.message}</span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </div>
     </aside>
   );
 };

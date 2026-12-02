@@ -37,15 +37,15 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="new-game-title">
       <form className="modal-card" onSubmit={handleSubmit}>
         <div className="modal-header">
-          <h2 id="new-game-title">New Divine Right Match</h2>
+          <h2 id="new-game-title">New Basic Game</h2>
           {onClose && (
-            <button type="button" className="btn-ghost" onClick={onClose} aria-label="Close">
-              ✕
+            <button type="button" className="btn-bar" onClick={onClose} aria-label="Close">
+              ×
             </button>
           )}
         </div>
-        <p className="modal-subtitle">
-          Basic Game (20 Rounds, 11 Kingdoms, 32 Diplomacy Cards, 20 Hidden Personalities).
+        <p className="muted">
+          20 rounds · 11 Basic Game kingdoms · 32 Diplomacy cards · 20 hidden personalities.
         </p>
 
         <div className="form-field">
@@ -58,7 +58,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
             <option value="random">Random Identity Card</option>
             {factionList.map((f) => (
               <option key={f.id} value={f.id}>
-                {f.coatOfArms} {f.name} ({f.race})
+                {f.name} ({f.race})
               </option>
             ))}
           </select>
@@ -74,7 +74,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
             <option value="random">Random Identity Card</option>
             {factionList.map((f) => (
               <option key={f.id} value={f.id}>
-                {f.coatOfArms} {f.name} ({f.race})
+                {f.name} ({f.race})
               </option>
             ))}
           </select>

@@ -59,10 +59,10 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
 
   if (!isHumanTurn) {
     return (
-      <section className="panel">
-        <h2>Opponent&apos;s Turn</h2>
+      <section className="command-card">
+        <div className="command-title">Opponent&apos;s Turn</div>
         <p className="muted">
-          {view.players[view.activePlayerId ?? '']?.name ?? 'CPU'} is taking its turn…
+          {view.players[view.activePlayerId ?? '']?.name ?? 'CPU'} is resolving its turn…
         </p>
       </section>
     );
@@ -70,11 +70,11 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
 
   if (view.stage === 'rollEvents') {
     return (
-      <section className="panel panel--accent" data-testid="stage-events-panel">
-        <h2>Step A — Random Events</h2>
+      <section className="command-card" data-testid="stage-events-panel">
+        <div className="command-title">Step A — Random Events</div>
         {!view.turnState.eventRolled ? (
           <>
-            <p className="muted">Roll 2d6 on the Minaria Random Events Table (Rule 8).</p>
+            <p className="muted">Roll 2d6 on the Random Events Table (Rule 8).</p>
             <button
               type="button"
               className="btn-primary"
@@ -87,8 +87,8 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
         ) : (
           <>
             {view.turnState.lastEvent && (
-              <div className="event-card" data-testid="last-event-result">
-                <strong>
+              <div className="info-box" data-testid="last-event-result">
+                <strong className="num">
                   [{view.turnState.lastEvent.dice[0]}+{view.turnState.lastEvent.dice[1]}=
                   {view.turnState.lastEvent.total}] {view.turnState.lastEvent.name}
                 </strong>
@@ -111,13 +111,13 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
 
   if (view.stage === 'drawCard') {
     return (
-      <section className="panel panel--accent" data-testid="stage-draw-panel">
-        <h2>Step B — Draw Diplomacy Card</h2>
+      <section className="command-card" data-testid="stage-draw-panel">
+        <div className="command-title">Step B — Draw Diplomacy Card</div>
         {!view.turnState.cardDrawn ? (
           <>
             <p className="muted">
               Draw the top card from the 32-card Basic Diplomacy deck ({view.diplomacyDeckCount}{' '}
-              remaining).
+              left).
             </p>
             <button
               type="button"
@@ -132,7 +132,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
           </>
         ) : (
           <>
-            <p className="muted">Card drawn into your hand ({hand.length} total).</p>
+            <p className="muted">Card added to your hand ({hand.length} total).</p>
             <button
               type="button"
               className="btn-primary"
@@ -165,8 +165,8 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
         !view.turnState.resolvedSiegeCastleIds.includes(s.castleId),
     );
     return (
-      <section className="panel panel--accent" data-testid="stage-siege-panel">
-        <h2>Step D — Resolve Sieges</h2>
+      <section className="command-card" data-testid="stage-siege-panel">
+        <div className="command-title">Step D — Resolve Sieges</div>
         {mySieges.length === 0 ? (
           <p className="muted">No active sieges to resolve this turn.</p>
         ) : (
@@ -219,23 +219,23 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
     const homeName = catalog.factions.get(view.players[humanPlayerId]!.homeFactionId)?.name;
 
     return (
-      <section className="panel panel--accent" data-testid="stage-movement-panel">
-        <h2>Step E — Movement</h2>
-        <p className="muted">
-          Click one of your stacks on the map, adjust selected units below, then click any green
-          highlighted hex to move.
-        </p>
-        {budget !== null && (
-          <div className="event-card" data-testid="movement-budget-info">
-            <strong>
+      <section className="command-card" data-testid="stage-movement-panel">
+        <div className="command-title">Step E — Movement</div>
+        {budget !== null ? (
+          <div className="info-box" data-testid="movement-budget-info">
+            <strong className="num">
               Selected ({selected.length}): {budget} MP
-              {usesLeaderBonus ? ` (Leader bonus from ${monarch.name})` : ''}
+              {usesLeaderBonus ? ` · Leader bonus (${monarch.name})` : ''}
             </strong>
             <p className="muted">
-              Forest/Hill/Swamp/River = 2 MP, Mountain = 3 MP &amp; stop. {homeName} regulars get
-              home-country forest/mountain bonuses inside {homeName} (Rule 6.3).
+              Forest/Hill/Swamp/River 2 MP · Mountain 3 MP &amp; stop · Home-country bonus inside{' '}
+              {homeName} (Rule 6.3).
             </p>
           </div>
+        ) : (
+          <p className="muted">
+            Select a stack on the map, adjust units in Inspect, then click a highlighted hex to move.
+          </p>
         )}
         {eligibleSiegeCastles.length > 0 && (
           <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
@@ -269,22 +269,19 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
   const unresolved = declared.filter((a) => !a.resolved);
 
   return (
-    <section className="panel panel--accent" data-testid="stage-combat-panel">
-      <h2>Step F — Combat</h2>
+    <section className="command-card" data-testid="stage-combat-panel">
+      <div className="command-title">Step F — Combat</div>
       {!view.turnState.declarationsClosed ? (
         <>
           <p className="muted">
-            Select your units adjacent to an enemy stack, then click the red target hex to declare
-            an attack (optional).
+            Select adjacent units and click a red target hex to declare an attack (optional).
           </p>
           {declared.length > 0 && (
-            <ul className="counter-list" style={{ marginBottom: '0.5rem' }}>
+            <ul className="data-list" style={{ marginBottom: '0.5rem' }}>
               {declared.map((atk) => (
-                <li key={atk.id} className="counter-item">
-                  <span>
-                    Attack on {formatHexLabel(atk.targetHex.col, atk.targetHex.row)} (
-                    {atk.attackerCounterIds.length} units)
-                  </span>
+                <li key={atk.id} className="data-row">
+                  <span>Target {formatHexLabel(atk.targetHex.col, atk.targetHex.row)}</span>
+                  <span className="num muted">{atk.attackerCounterIds.length} units</span>
                 </li>
               ))}
             </ul>
@@ -327,13 +324,13 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
                 )
               }
             >
-              ⚔ Resolve Battle at {formatHexLabel(atk.targetHex.col, atk.targetHex.row)}
+              Resolve Battle at {formatHexLabel(atk.targetHex.col, atk.targetHex.row)}
             </button>
           ))}
         </div>
       ) : (
         <>
-          <p className="muted">All battles resolved.</p>
+          <p className="muted">All declared battles resolved.</p>
           <button
             type="button"
             className="btn-primary"

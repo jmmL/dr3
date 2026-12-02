@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 
-test.describe('DR3 Complete Turn E2E (Both Players: Events, Card, Diplomacy, Movement, Combat)', () => {
-  test('human and CPU both execute a proper complete Turn 1 (Steps A-F) into Round 2', async ({
+test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
+  test('human and CPU execute Turn 1 with pan/zoom, hover path preview, tabbed drawer, and save/load', async ({
     page,
   }) => {
     const consoleErrors: string[] = [];
@@ -20,17 +20,28 @@ test.describe('DR3 Complete Turn E2E (Both Players: Events, Card, Diplomacy, Mov
     await expect(svg).toBeVisible();
     expect(await svg.locator('polygon.hex-cell').count()).toBe(1070);
 
-    // Wait for human's turn in Step A (CPU goes automatically if CPU drew chit #1)
+    // Map controls: zoom in, center, fit, and drawer collapse/expand
+    await expect(page.getByTestId('zoom-readout')).toContainText('100%');
+    await page.getByRole('button', { name: 'Zoom in' }).click();
+    await expect(page.getByTestId('zoom-readout')).not.toContainText('100%');
+    await page.getByRole('button', { name: 'Fit' }).click();
+    await expect(page.getByTestId('zoom-readout')).toContainText('100%');
+
+    await page.getByTestId('toggle-drawer-btn').click();
+    await expect(page.getByTestId('side-drawer')).toBeHidden();
+    await page.getByTestId('toggle-drawer-btn').click();
+    await expect(page.getByTestId('side-drawer')).toBeVisible();
+
+    // Wait for human's turn in Step A
     await expect(page.getByTestId('roll-event-btn')).toBeVisible({ timeout: 8000 });
 
-    // Save at start of Human's Turn 1
-    await page.getByRole('button', { name: 'Save' }).click();
+    // Save via top-bar Menu dropdown
+    await page.getByTestId('game-menu-btn').click();
+    await page.getByRole('menuitem', { name: 'Save to Slot A' }).click();
     await expect(page.getByTestId('status-banner')).toContainText('Saved game');
 
     // Step A: Roll Random Events (2d6)
     await page.getByTestId('roll-event-btn').click();
-
-    // Handle any pending event loss or replacement choice if triggered by seed
     const lossPanel = page.getByTestId('event-loss-panel');
     if (await lossPanel.isVisible()) {
       await lossPanel.locator('button').first().click();
@@ -54,11 +65,10 @@ test.describe('DR3 Complete Turn E2E (Both Players: Events, Card, Diplomacy, Mov
     await expect(page.getByTestId('hand-panel')).toContainText('Your Diplomacy Hand (1)');
     await page.getByTestId('advance-stage-btn').click();
 
-    // Step C: Conduct Diplomacy (select drawn card & send ambassador to activate a neutral monarch)
+    // Step C: Conduct Diplomacy
     await expect(page.getByTestId('stage-diplomacy-panel')).toBeVisible();
     const cardSelect = page.getByTestId('diplomacy-card-select');
-    const cardOptions = await cardSelect.locator('option').count();
-    if (cardOptions > 1) {
+    if ((await cardSelect.locator('option').count()) > 1) {
       const firstCardVal = await cardSelect.locator('option').nth(1).getAttribute('value');
       if (firstCardVal) await cardSelect.selectOption(firstCardVal);
     }
@@ -66,31 +76,31 @@ test.describe('DR3 Complete Turn E2E (Both Players: Events, Card, Diplomacy, Mov
     await expect(page.getByTestId('advance-stage-btn')).toBeVisible();
     await page.getByTestId('advance-stage-btn').click();
 
-    // Step D: Resolve Sieges -> advance to Movement
+    // Step D: Sieges -> Movement
     await expect(page.getByTestId('stage-siege-panel')).toBeVisible();
     await page.getByTestId('advance-stage-btn').click();
 
-    // Step E: Movement — click Hothior stack at Port Lork (9,17), see reachable green hexes, and move!
+    // Step E: Movement — click Port Lork (9,17), hover a reachable hex to verify path preview, then move!
     await expect(page.getByTestId('stage-movement-panel')).toBeVisible();
     await svg.locator('polygon[data-hex="9,17"]').click();
-    const inspector = page.getByTestId('hex-inspector');
-    await expect(inspector).toContainText('Port Lork');
+    await expect(page.getByTestId('hex-inspector')).toContainText('Port Lork');
+    await expect(page.getByTestId('movement-budget-info')).toContainText('7 MP');
 
     const firstReachable = svg.locator('polygon.hex-cell[data-highlighted="true"]').first();
     await expect(firstReachable).toBeVisible();
+    await firstReachable.hover();
+    await expect(svg.getByTestId('movement-path-preview')).toBeVisible();
+
     const targetHexAttr = await firstReachable.getAttribute('data-hex');
     await firstReachable.click();
-
-    // Verify the Hothior stack moved onto the clicked destination hex!
     await expect(svg.getByTestId(`stack-${targetHexAttr}`)).toBeVisible();
     await page.getByTestId('advance-stage-btn').click();
 
-    // Step F: Combat -> End Player Turn
+    // Step F: Combat -> End Turn
     await expect(page.getByTestId('stage-combat-panel')).toBeVisible();
     await page.getByTestId('end-turn-btn').click();
 
-    // CPU automatically executes its complete Turn 1 (events, card, diplomacy, movement, combat).
-    // If CPU attacks the human's stack, answer any out-of-turn Retreat or Casualty prompts cleanly!
+    // CPU executes its Turn 1 (handling any out-of-turn defense prompt)
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       const roundText = await page.getByTestId('round-indicator').innerText();
@@ -113,12 +123,15 @@ test.describe('DR3 Complete Turn E2E (Both Players: Events, Card, Diplomacy, Mov
       timeout: 5000,
     });
 
-    // Verify Chronicle shows both players' real turn activity
-    const logText = await page.getByTestId('game-log').innerText();
-    expect(logText).toContain('Round 2 begins');
+    // Switch to Realms and Chronicle tabs cleanly
+    await page.getByTestId('tab-realms').click();
+    await expect(page.getByTestId('player-row-p0')).toBeVisible();
+    await page.getByTestId('tab-chronicle').click();
+    await expect(page.getByTestId('game-log')).toContainText('Round 2 begins');
 
-    // Load restores Round 1 cleanly
-    await page.getByRole('button', { name: 'Load' }).click();
+    // Load restores Round 1 via Menu dropdown
+    await page.getByTestId('game-menu-btn').click();
+    await page.getByRole('menuitem', { name: 'Load Slot A' }).click();
     await expect(page.getByTestId('round-indicator')).toContainText('Round 1 / 20');
 
     expect(consoleErrors).toEqual([]);
@@ -128,7 +141,8 @@ test.describe('DR3 Complete Turn E2E (Both Players: Events, Card, Diplomacy, Mov
   test('supports starting a New Game as Zorn and deploying Nithmere units', async ({ page }) => {
     await page.goto('/');
 
-    await page.getByRole('button', { name: 'New Game' }).click();
+    await page.getByTestId('game-menu-btn').click();
+    await page.getByRole('menuitem', { name: 'New Game…' }).click();
     await page.locator('#human-faction').selectOption('zorn');
     await page.locator('#cpu-faction').selectOption('immer');
     await page.locator('#game-seed').fill('e2e-zorn-seed');
