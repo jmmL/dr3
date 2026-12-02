@@ -3,6 +3,7 @@ import type { Counter, HexCoord, PlayerView, ReferenceCatalog } from '@/engine/t
 import { hexKey } from '@/engine/types';
 import type { ReachableDestination } from '@/engine/map/pathfinding';
 import { getHex } from '@/engine/map/hex-grid';
+import { computeMapEdgeAudit } from '@/engine/map/terrain';
 import {
   MINARIA_MAP_CALIBRATION,
   mapHexCenter,
@@ -11,16 +12,20 @@ import {
 import { useMapCamera } from '@/ui/useMapCamera';
 import { CrosshairIcon, GridIcon } from './Icons';
 import { CounterChitLayer } from './CounterChitLayer';
+import { MapAuditLegend, MapAuditSvgLayer, buildAuditGeometry } from './MapAuditLayer';
+import { MapCanvasLayer, useDevicePixelRatio } from './MapCanvasLayer';
 
 interface HexBoardProps {
   readonly view: PlayerView;
   readonly catalog: ReferenceCatalog;
   readonly selectedHex: HexCoord | null;
   readonly focusHex: HexCoord;
+  readonly drawerOpen: boolean;
   readonly reachableDestinations: ReadonlyMap<string, ReachableDestination>;
   readonly highlightedHexCosts: ReadonlyMap<string, number | null>;
   readonly attackableHexKeys: ReadonlySet<string>;
   readonly onSelectHex: (coord: HexCoord) => void;
+  readonly onHoverHexKey?: (key: string | null) => void;
 }
 
 export const HexBoard: React.FC<HexBoardProps> = ({
@@ -28,19 +33,61 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   catalog,
   selectedHex,
   focusHex,
+  drawerOpen,
   reachableDestinations,
   highlightedHexCosts,
   attackableHexKeys,
   onSelectHex,
+  onHoverHexKey,
 }) => {
   const cal = MINARIA_MAP_CALIBRATION;
   const [showGrid, setShowGrid] = useState(false);
+  const [showAudit, setShowAudit] = useState(false);
+  const [showAuditLabels, setShowAuditLabels] = useState(true);
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    onHoverHexKey?.(hoveredKey);
+  }, [hoveredKey, onHoverHexKey]);
+
+  const initialFocusPoint = useMemo(
+    () => mapHexCenter(focusHex.col, focusHex.row, cal),
+    [focusHex.col, focusHex.row, cal],
+  );
+  const isDesktop = typeof window === 'undefined' ? true : window.innerWidth > 960;
+  const mobileBottomInset =
+    !isDesktop
+      ? drawerOpen
+        ? Math.round((typeof window !== 'undefined' ? window.innerHeight : 844) * 0.41 + 64)
+        : 56
+      : 0;
 
   const cam = useMapCamera({
     imageWidth: cal.imageWidth,
     imageHeight: cal.imageHeight,
+    initialFocusPoint,
+    rightInset: drawerOpen && isDesktop ? 360 : 0,
+    topInset: isDesktop ? 62 : 96,
+    bottomInset: mobileBottomInset,
   });
+
+  // Re-frame camera cleanly when starting a new game, switching faction, or loading a scenario
+  const viewerHomeFactionId = view.players[view.viewerPlayerId]?.homeFactionId ?? null;
+  const lastCampaignKeyRef = React.useRef<string | null>(null);
+  useEffect(() => {
+    const campaignKey = `${viewerHomeFactionId}:${view.phase === 'setup' ? 'setup' : 'play'}:${view.revision === 0 ? `${focusHex.col},${focusHex.row}` : 'active'}`;
+    if (lastCampaignKeyRef.current === null) {
+      lastCampaignKeyRef.current = campaignKey;
+      return;
+    }
+    if (view.revision === 0 && lastCampaignKeyRef.current !== campaignKey) {
+      lastCampaignKeyRef.current = campaignKey;
+      const pt = mapHexCenter(focusHex.col, focusHex.row, cal);
+      cam.centerOnMapPoint(pt.x, pt.y, 1.25);
+    } else if (view.revision > 0) {
+      lastCampaignKeyRef.current = campaignKey;
+    }
+  }, [viewerHomeFactionId, view.phase, view.revision, focusHex.col, focusHex.row, cal, cam]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -59,6 +106,8 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         cam.fitToViewport();
       } else if (event.key === 'g' || event.key === 'G') {
         setShowGrid((v) => !v);
+      } else if (event.key === 'a' || event.key === 'A') {
+        setShowAudit((v) => !v);
       } else if (event.key === 'ArrowLeft') {
         cam.panBy(90, 0);
       } else if (event.key === 'ArrowRight') {
@@ -72,6 +121,11 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [cam]);
+
+  const auditGeometry = useMemo(() => {
+    if (!showAudit) return null;
+    return buildAuditGeometry(computeMapEdgeAudit(catalog.map), cal);
+  }, [showAudit, catalog.map, cal]);
 
   const stacksByHex = useMemo(() => {
     const grouped = new Map<string, Counter[]>();
@@ -91,6 +145,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         hex,
         key: hexKey(hex.col, hex.row),
         points: mapHexPolygonPoints(hex.col, hex.row, cal),
+        center: mapHexCenter(hex.col, hex.row, cal),
       })),
     [catalog.map.hexList, cal],
   );
@@ -134,6 +189,14 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     cam.centerOnMapPoint(pt.x, pt.y, 1.8);
   };
 
+  const dpr = useDevicePixelRatio();
+  const vw = Math.max(1, cam.viewportSize.width);
+  const vh = Math.max(1, cam.viewportSize.height);
+  const scale = Math.max(0.05, cam.camera.scale);
+  const snappedX = Math.round(cam.camera.x * dpr) / dpr;
+  const snappedY = Math.round(cam.camera.y * dpr) / dpr;
+  const viewBox = `${(-snappedX / scale).toFixed(4)} ${(-snappedY / scale).toFixed(4)} ${(vw / scale).toFixed(4)} ${(vh / scale).toFixed(4)}`;
+
   return (
     <section className="board-stage" aria-label="Minaria Game Board">
       <div
@@ -145,47 +208,43 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         onPointerUp={cam.handlePointerUpOrCancel}
         onPointerCancel={cam.handlePointerUpOrCancel}
       >
-        <div
-          className="board-camera"
-          style={{
-            width: cal.imageWidth,
-            height: cal.imageHeight,
-            transform: `translate3d(${cam.camera.x}px, ${cam.camera.y}px, 0) scale(${cam.camera.scale})`,
-          }}
+        <MapCanvasLayer
+          imagePath={cal.imagePath}
+          imageWidth={cal.imageWidth}
+          imageHeight={cal.imageHeight}
+          viewportWidth={vw}
+          viewportHeight={vh}
+          dpr={dpr}
+          cameraX={snappedX}
+          cameraY={snappedY}
+          scale={scale}
+        />
+
+        <svg
+          className="board-svg"
+          data-testid="board-svg"
+          width={vw}
+          height={vh}
+          viewBox={viewBox}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label="Map of Minaria"
         >
-          <svg
-            className="board-svg"
-            data-testid="board-svg"
-            width={cal.imageWidth}
-            height={cal.imageHeight}
-            viewBox={`0 0 ${cal.imageWidth} ${cal.imageHeight}`}
-            role="img"
-            aria-label="Map of Minaria"
-          >
-            <defs>
-              <marker
-                id="attack-arrow"
-                viewBox="0 0 10 10"
-                refX="8"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#dc2626" />
-              </marker>
-            </defs>
+          <defs>
+            <marker
+              id="attack-arrow"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="5"
+              markerHeight="5"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#dc2626" />
+            </marker>
+          </defs>
 
-            <image
-              href={cal.imagePath}
-              x={0}
-              y={0}
-              width={cal.imageWidth}
-              height={cal.imageHeight}
-              preserveAspectRatio="none"
-            />
-
-            <g className="hex-layer">
+          <g className="hex-layer">
               {hexPolygons.map(({ hex, key, points }) => {
                 const isSelected = key === selectedKey;
                 const isHighlighted = highlightedHexCosts.has(key);
@@ -214,6 +273,14 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                 );
               })}
             </g>
+
+            {auditGeometry && (
+              <MapAuditSvgLayer
+                auditGeometry={auditGeometry}
+                hexPolygons={hexPolygons}
+                showAuditLabels={showAuditLabels}
+              />
+            )}
 
             <g className="cost-layer">
               {Array.from(highlightedHexCosts.entries()).map(([key, cost]) => {
@@ -252,15 +319,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                   strokeLinejoin="round"
                 />
                 {pathPreviewPoints.slice(1).map((p, idx) => (
-                  <circle
-                    key={idx}
-                    cx={p.x}
-                    cy={p.y}
-                    r={3.5}
-                    fill="#f4f5f7"
-                    stroke="#111214"
-                    strokeWidth={1.5}
-                  />
+                  <circle key={idx} cx={p.x} cy={p.y} r={3.5} fill="#f4f5f7" stroke="#111214" strokeWidth={1.5} />
                 ))}
               </g>
             )}
@@ -281,12 +340,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
               ))}
             </g>
 
-            <CounterChitLayer
-              stacksByHex={stacksByHex}
-              view={view}
-              catalog={catalog}
-              selectedKey={selectedKey}
-            />
+            <CounterChitLayer stacksByHex={stacksByHex} view={view} catalog={catalog} selectedKey={selectedKey} />
 
             {hoveredDest && hoveredDestHex && pathPreviewPoints && (() => {
               const tipText = `${hoveredDest.cost} MP · ${hoveredDestHex.terrains.join('/').replace(/_/g, ' ')}${hoveredDest.mustStop ? ' · STOP' : ''}`;
@@ -296,73 +350,42 @@ export const HexBoard: React.FC<HexBoardProps> = ({
               const tipY = Math.max(24, endPt.y - 26);
               return (
                 <g className="path-tooltip" transform={`translate(${tipX}, ${tipY})`}>
-                  <rect
-                    x={0}
-                    y={-14}
-                    width={tipWidth}
-                    height={24}
-                    rx={2}
-                    fill="#18191c"
-                    stroke="#3a3e47"
-                    strokeWidth={1.2}
-                  />
+                  <rect x={0} y={-14} width={tipWidth} height={24} rx={2} fill="#18191c" stroke="#3a3e47" strokeWidth={1.2} />
                   <text x={8} y={2} fontSize={11} fontWeight={600} fill="#eceef2">
                     {tipText}
                   </text>
                 </g>
               );
             })()}
-          </svg>
-        </div>
+        </svg>
 
-        <div className="map-controls" role="toolbar" aria-label="Map navigation controls">
-          <button
-            type="button"
-            className="seg-btn"
-            onClick={() => cam.zoomByStep(1 / 1.25)}
-            aria-label="Zoom out"
-            title="Zoom out (-)"
-          >
+        {auditGeometry && (
+          <MapAuditLegend report={auditGeometry.report} showAuditLabels={showAuditLabels} onToggleLabels={setShowAuditLabels} />
+        )}
+
+        <div className={`map-controls ${drawerOpen ? 'map-controls--drawer-open' : ''}`} role="toolbar" aria-label="Map navigation controls">
+          <button type="button" className="seg-btn" onClick={() => cam.zoomByStep(1 / 1.25)} aria-label="Zoom out" title="Zoom out (-)">
             −
           </button>
           <span className="seg-readout" data-testid="zoom-readout">
             {cam.zoomPercent}%
           </span>
-          <button
-            type="button"
-            className="seg-btn"
-            onClick={() => cam.zoomByStep(1.25)}
-            aria-label="Zoom in"
-            title="Zoom in (+)"
-          >
+          <button type="button" className="seg-btn" onClick={() => cam.zoomByStep(1.25)} aria-label="Zoom in" title="Zoom in (+)">
             +
           </button>
-          <button
-            type="button"
-            className="seg-btn"
-            onClick={() => cam.fitToViewport()}
-            title="Fit full map (0)"
-          >
+          <button type="button" className="seg-btn" onClick={() => cam.fitToViewport()} title="Fit full map (0)">
             Fit
           </button>
-          <button
-            type="button"
-            className="seg-btn"
-            onClick={handleCenterOnFocus}
-            title="Center on active stack / capital"
-          >
+          <button type="button" className="seg-btn" onClick={handleCenterOnFocus} title="Center on active stack / capital">
             <CrosshairIcon size={13} />
             <span>Center</span>
           </button>
-          <button
-            type="button"
-            className={`seg-btn ${showGrid ? 'seg-btn--active' : ''}`}
-            onClick={() => setShowGrid((v) => !v)}
-            aria-pressed={showGrid}
-            title="Toggle SVG hex grid (G)"
-          >
+          <button type="button" className={`seg-btn ${showGrid ? 'seg-btn--active' : ''}`} onClick={() => setShowGrid((v) => !v)} aria-pressed={showGrid} title="Toggle SVG hex grid (G)">
             <GridIcon size={13} />
             <span>Grid</span>
+          </button>
+          <button type="button" className={`seg-btn ${showAudit ? 'seg-btn--active' : ''}`} data-testid="toggle-audit-btn" onClick={() => setShowAudit((v) => !v)} aria-pressed={showAudit} title="Toggle edge & terrain audit overlay (A)">
+            <span>Audit</span>
           </button>
         </div>
       </div>

@@ -16,6 +16,7 @@
     "format": "prettier --write src/",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:soak": "vitest run --config vitest.soak.config.ts",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "test:e2e:portable": "playwright test --project=chromium",

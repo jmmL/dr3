@@ -8,7 +8,7 @@ import type {
 } from '@/engine/types';
 import { hexKey } from '@/engine/types';
 import { getHex, getNeighborCoords } from './hex-grid';
-import { computeTerrainStepCost } from './terrain';
+import { computeTerrainStepCost, explainTerrainStepCost, type StepCostBreakdown } from './terrain';
 
 interface HeapNode {
   readonly key: string;
@@ -366,4 +366,135 @@ export function findReachableHexes(
   }
 
   return results;
+}
+
+export interface MovementRouteBreakdown {
+  readonly usesLeaderBonus: boolean;
+  readonly leaderName: string | null;
+  readonly baseMp: number;
+  readonly budget: number;
+  readonly totalCost: number;
+  readonly remainingAfter: number;
+  readonly mustStop: boolean;
+  readonly usedMinimumMove: boolean;
+  readonly steps: readonly StepCostBreakdown[];
+  readonly borderViolations: readonly FactionId[];
+}
+
+/**
+ * Produces an explicit step-by-step cost, bonus, stop-flag, and neutral-border breakdown
+ * for a reachable movement route (compatible with both GameState and PlayerView).
+ */
+export function explainMovementRoute(
+  state: Pick<GameState, 'counters' | 'castles'> & {
+    readonly factions: Readonly<Record<string, { readonly status: string }>>;
+  },
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  movingCounters: readonly Counter[],
+  destination: ReachableDestination,
+): MovementRouteBreakdown | null {
+  if (movingCounters.length === 0) return null;
+  const first = movingCounters[0]!;
+  if (first.location.kind !== 'hex') return null;
+
+  const monarch = movingCounters.find((c) => c.type === 'monarch');
+  const allowLeaderBonus =
+    monarch !== undefined &&
+    movingCounters.length > 1 &&
+    movingCounters.every(
+      (c) =>
+        c.type === 'monarch' ||
+        c.isMercenary ||
+        c.factionId === monarch.factionId,
+    ) &&
+    movingCounters.every((c) => !c.hasMoved);
+
+  const nonMonarchs = movingCounters.filter((c) => c.type !== 'monarch');
+  const baseMp =
+    nonMonarchs.length > 0
+      ? Math.min(...nonMonarchs.map((c) => c.movementRemaining))
+      : Math.min(...movingCounters.map((c) => c.movementRemaining));
+  const budget = allowLeaderBonus
+    ? monarch.movementRemaining
+    : Math.min(...movingCounters.map((c) => c.movementRemaining));
+  const freshMove = movingCounters.every((c) => !c.hasMoved);
+
+  const steps: StepCostBreakdown[] = [];
+  const borderViolations: FactionId[] = [];
+  const seenViolations = new Set<FactionId>();
+
+  let curCoord: HexCoord = { col: first.location.col, row: first.location.row };
+  let usedMinimumMove = false;
+
+  for (let i = 0; i < destination.path.length; i += 1) {
+    const nextCoord = destination.path[i]!;
+    const fromHex = getHex(catalog.map, curCoord.col, curCoord.row);
+    const toHex = getHex(catalog.map, nextCoord.col, nextCoord.row);
+    if (!fromHex || !toHex) break;
+
+    let worstBreakdown: StepCostBreakdown | null = null;
+    for (const c of movingCounters) {
+      const res = explainTerrainStepCost(
+        catalog,
+        state,
+        c,
+        fromHex,
+        toHex,
+        playerId,
+        i === 0 && freshMove,
+        allowLeaderBonus ? monarch.abilities : undefined,
+      );
+      if (!res.passable || !res.breakdown) continue;
+      if (
+        !worstBreakdown ||
+        res.breakdown.totalCost > worstBreakdown.totalCost ||
+        (res.breakdown.totalCost === worstBreakdown.totalCost && res.breakdown.mustStop && !worstBreakdown.mustStop)
+      ) {
+        worstBreakdown = res.breakdown;
+      }
+    }
+
+    if (worstBreakdown) {
+      const minMoveTriggered = i === 0 && freshMove && worstBreakdown.totalCost > budget;
+      if (minMoveTriggered) usedMinimumMove = true;
+      steps.push(
+        minMoveTriggered
+          ? {
+              ...worstBreakdown,
+              totalCost: budget,
+              mustStop: true,
+              usedMinimumMove: true,
+              terms: [
+                ...worstBreakdown.terms,
+                { label: 'Minimum 1-Hex Move (Rule 18.1.4)', cost: 0, note: `Clamped to ${budget} MP` },
+              ],
+            }
+          : worstBreakdown,
+      );
+    }
+
+    if (toHex.kingdom) {
+      const f = state.factions[toHex.kingdom];
+      if (f && (f.status === 'neutral' || f.status === 'confused') && !seenViolations.has(toHex.kingdom)) {
+        seenViolations.add(toHex.kingdom);
+        borderViolations.push(toHex.kingdom);
+      }
+    }
+
+    curCoord = nextCoord;
+  }
+
+  return {
+    usesLeaderBonus: allowLeaderBonus,
+    leaderName: allowLeaderBonus ? monarch.name : null,
+    baseMp,
+    budget,
+    totalCost: destination.cost,
+    remainingAfter: destination.mustStop ? 0 : Math.max(0, budget - destination.cost),
+    mustStop: destination.mustStop,
+    usedMinimumMove,
+    steps,
+    borderViolations,
+  };
 }

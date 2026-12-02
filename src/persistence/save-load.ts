@@ -174,3 +174,35 @@ export function popUndo(
     history: { past: history.past.slice(0, -1) },
   };
 }
+
+/**
+ * Generates a self-contained deterministic Vitest regression fixture from any live GameState.
+ */
+export function buildRegressionTestFixture(
+  state: GameState,
+  label = `round-${state.round}-${state.stage}`,
+): string {
+  const saveJson = serializeSave(state, new Date(0));
+  const safeName = label.replace(/[^a-zA-Z0-9 _.-]/g, '-');
+  return [
+    `import { describe, expect, it } from 'vitest';`,
+    `import { loadReferenceCatalog } from '@/data/load-refs';`,
+    `import { deserializeSave } from '@/persistence/save-load';`,
+    `import { assertStateInvariants } from '@/engine/invariants';`,
+    ``,
+    `const FIXTURE_JSON = ${JSON.stringify(saveJson)};`,
+    ``,
+    `describe('Regression fixture: ${safeName}', () => {`,
+    `  it('deserializes cleanly and passes all engine invariants', () => {`,
+    `    const catalog = loadReferenceCatalog();`,
+    `    const restored = deserializeSave(FIXTURE_JSON, catalog);`,
+    `    expect(restored.ok).toBe(true);`,
+    `    if (!restored.ok) return;`,
+    `    assertStateInvariants(restored.value, catalog);`,
+    `    expect(restored.value.round).toBe(${state.round});`,
+    `    expect(restored.value.stage).toBe(${JSON.stringify(state.stage)});`,
+    `  });`,
+    `});`,
+    ``,
+  ].join('\n');
+}

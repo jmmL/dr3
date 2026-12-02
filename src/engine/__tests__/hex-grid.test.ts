@@ -10,7 +10,13 @@ import {
   offsetToCube,
 } from '@/engine/map/hex-grid';
 import { ZORN_EXAMPLE_DEPLOYMENT } from '@/engine/rules/deployment';
-import { formatHexLabel, mapHexCenter, mapHexPolygonPoints } from '@/ui/map-calibration';
+import {
+  MINARIA_MAP_CALIBRATION,
+  formatHexLabel,
+  mapHexCenter,
+  mapHexPolygonPoints,
+  mapHexVertices,
+} from '@/ui/map-calibration';
 
 describe('Odd-r pointy-top hex grid', () => {
   const catalog = loadReferenceCatalog();
@@ -59,10 +65,24 @@ describe('Odd-r pointy-top hex grid', () => {
   it('renders regular pointy-top polygon coordinates within image bounds', () => {
     const tl = mapHexCenter(0, 0);
     const br = mapHexCenter(34, 30);
-    expect(tl.x).toBeGreaterThan(0);
-    expect(tl.y).toBeGreaterThan(0);
-    expect(br.x).toBeLessThan(1841);
-    expect(br.y).toBeLessThan(1403);
+    expect(tl.x).toBeCloseTo(161.638, 2);
+    expect(tl.y).toBeCloseTo(203.294, 2);
+    // Affine calibration keeps SE corner (34,30) locked to printed dr3hires.jpg hex grid
+    expect(br.x).toBeCloseTo(2221.3, 0);
+    expect(br.y).toBeCloseTo(1770.8, 0);
+    for (const hex of catalog.map.hexList) {
+      const center = mapHexCenter(hex.col, hex.row);
+      expect(center.x).toBeGreaterThan(0);
+      expect(center.y).toBeGreaterThan(0);
+      expect(center.x).toBeLessThan(MINARIA_MAP_CALIBRATION.imageWidth);
+      expect(center.y).toBeLessThan(MINARIA_MAP_CALIBRATION.imageHeight);
+      for (const v of mapHexVertices(hex.col, hex.row)) {
+        expect(v.x).toBeGreaterThan(0);
+        expect(v.y).toBeGreaterThan(0);
+        expect(v.x).toBeLessThan(MINARIA_MAP_CALIBRATION.imageWidth);
+        expect(v.y).toBeLessThan(MINARIA_MAP_CALIBRATION.imageHeight);
+      }
+    }
     // Odd row shifts right by +0.5 hexWidth relative to even row
     expect(mapHexCenter(0, 1).x).toBeGreaterThan(mapHexCenter(0, 0).x);
     expect(mapHexPolygonPoints(9, 17).split(' ')).toHaveLength(6);

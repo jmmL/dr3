@@ -19,7 +19,37 @@ import {
   evaluateDiplomacyModifiers,
 } from './personalities';
 import { getHex, getNeighborCoords, isCastleHex } from '@/engine/map/hex-grid';
+import { canUnitRetreatAcrossHexside, isLandPassableHex } from '@/engine/map/terrain';
 import { computeRemainingZornHexes } from './deployment';
+
+function hasDeploymentConflictAtHex(
+  counters: Readonly<Record<CounterId, Counter>>,
+  playerId: PlayerId,
+  factionId: FactionId,
+  coord: HexCoord,
+): boolean {
+  for (const other of Object.values(counters)) {
+    if (other.location.kind !== 'hex') continue;
+    if (other.location.col !== coord.col || other.location.row !== coord.row) continue;
+    if (
+      other.ownerPlayerId !== null &&
+      other.ownerPlayerId !== playerId &&
+      (other.type === 'army' || other.type === 'fleet')
+    ) {
+      return true;
+    }
+    if (
+      other.ownerPlayerId === playerId &&
+      !other.isMercenary &&
+      other.factionId !== 'mercenary' &&
+      other.factionId !== factionId &&
+      other.type !== 'ambassador'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Checks whether a hex currently holds any combat units belonging to an enemy of `playerId`.
@@ -195,11 +225,18 @@ export function activateFactionForPlayer(
     }
     if (!targetCoord) continue;
 
-    // Rule 15.3: if starting hex is enemy-occupied, place on an adjacent non-enemy hex
-    if (hasEnemyCombatUnitAtHex(state, playerId, targetCoord)) {
-      const alt = getNeighborCoords(catalog.map, targetCoord.col, targetCoord.row).find(
-        (n) => !hasEnemyCombatUnitAtHex(state, playerId, n),
-      );
+    // Rule 15.3 & 24.2.2: if starting hex is enemy-occupied or has different allied kingdom, place on adjacent valid hex
+    if (hasDeploymentConflictAtHex(nextCounters, playerId, factionId, targetCoord)) {
+      const originHex = getHex(catalog.map, targetCoord.col, targetCoord.row);
+      const alt = getNeighborCoords(catalog.map, targetCoord.col, targetCoord.row).find((n) => {
+        const nbHex = getHex(catalog.map, n.col, n.row);
+        if (!nbHex || !originHex) return false;
+        const terrainOk =
+          counter.type === 'ambassador'
+            ? isLandPassableHex(nbHex)
+            : canUnitRetreatAcrossHexside(catalog.map, state, counter.type, originHex, nbHex, playerId);
+        return terrainOk && !hasDeploymentConflictAtHex(nextCounters, playerId, factionId, n);
+      });
       if (alt) {
         targetCoord = alt;
       } else {
@@ -601,9 +638,11 @@ export function attemptDiplomacy(
     turnState: { ...state.turnState, diplomacyDone: true },
   };
 
+  const fmtMod = (n: number) => `${n >= 0 ? '+' : ''}${n}`;
+  const breakdownDesc = `[card ${fmtMod(mod.cardModifier)}, personality ${fmtMod(mod.personalityModifier)}, penalty ${fmtMod(mod.penaltyModifier)} = ${fmtMod(mod.totalModifier)}]`;
   const rollDesc = autoSuccess
-    ? `auto-success (mod ${mod.totalModifier >= 0 ? '+' : ''}${mod.totalModifier} vs ${threshold})`
-    : `rolled ${dieRoll} ${mod.totalModifier >= 0 ? `+ ${mod.totalModifier}` : `- ${Math.abs(mod.totalModifier)}`} = ${dieRoll! + mod.totalModifier} vs ${threshold}`;
+    ? `auto-success ${breakdownDesc} vs ${threshold}+`
+    : `rolled ${dieRoll} ${fmtMod(mod.totalModifier)} = ${dieRoll! + mod.totalModifier} vs ${threshold}+ ${breakdownDesc}`;
   const cardDesc = playedCard ? ` with ${playedCard.name}` : '';
 
   if (succeeded) {
@@ -639,19 +678,130 @@ export function attemptDiplomacy(
     } else {
       // Deactivate enemy ally (Rule 12.3.2), or switch immediately if Treacherous (#12)
       if (targetFaction.personalityCardId === PERSONALITY_IDS.TREACHEROUS) {
-        const switchedCounters = { ...nextState.counters };
+        const switchedCounters: Record<CounterId, Counter> = { ...nextState.counters };
+        const switchedHexKeys = new Set<string>();
+
         for (const c of Object.values(switchedCounters)) {
-          if (c.factionId === targetFactionId && c.location.kind === 'hex') {
+          if (c.factionId !== targetFactionId) continue;
+          if (c.location.kind === 'hex') {
+            switchedHexKeys.add(`${c.location.col},${c.location.row}`);
             switchedCounters[c.id] = {
               ...c,
               ownerPlayerId: playerId,
               cannotActUntilRound: state.round + 1,
             };
+          } else if (c.location.kind === 'aboardFleet') {
+            const parentFleet = switchedCounters[c.location.fleetId];
+            if (parentFleet && parentFleet.ownerPlayerId !== playerId) {
+              switchedCounters[c.id] = {
+                ...c,
+                ownerPlayerId: null,
+                location: { kind: 'reserve' },
+                cannotActUntilRound: null,
+              };
+            } else {
+              switchedCounters[c.id] = {
+                ...c,
+                ownerPlayerId: playerId,
+                cannotActUntilRound: state.round + 1,
+              };
+            }
           }
         }
+
+        // Resolve any co-location or allied-stacking conflicts created by switching sides in place
+        for (const hKey of switchedHexKeys) {
+          const [cs, rs] = hKey.split(',');
+          const coord: HexCoord = { col: Number(cs), row: Number(rs) };
+          const nonTargetCounters: Record<CounterId, Counter> = {};
+          for (const [id, c] of Object.entries(switchedCounters)) {
+            if (c.factionId !== targetFactionId) nonTargetCounters[id] = c;
+          }
+          if (!hasDeploymentConflictAtHex(nonTargetCounters, playerId, targetFactionId, coord)) {
+            continue;
+          }
+          const trapped = Object.values(switchedCounters).filter(
+            (c) =>
+              c.factionId === targetFactionId &&
+              c.location.kind === 'hex' &&
+              c.location.col === coord.col &&
+              c.location.row === coord.row,
+          );
+          for (const unit of trapped) {
+            const originHex = getHex(catalog.map, coord.col, coord.row);
+            const alt = getNeighborCoords(catalog.map, coord.col, coord.row).find((n) => {
+              const nbHex = getHex(catalog.map, n.col, n.row);
+              if (!nbHex || !originHex) return false;
+              const terrainOk =
+                unit.type === 'ambassador'
+                  ? isLandPassableHex(nbHex)
+                  : canUnitRetreatAcrossHexside(
+                      catalog.map,
+                      nextState,
+                      unit.type,
+                      originHex,
+                      nbHex,
+                      playerId,
+                    );
+              return terrainOk && !hasDeploymentConflictAtHex(switchedCounters, playerId, targetFactionId, n);
+            });
+            if (alt) {
+              const altHex = getHex(catalog.map, alt.col, alt.row);
+              const altCastle = altHex?.cityId ? nextState.castles[altHex.cityId] : undefined;
+              const insideCastle = Boolean(
+                altCastle && !altCastle.plundered && altCastle.controlledByPlayerId === playerId,
+              );
+              switchedCounters[unit.id] = {
+                ...unit,
+                location: { kind: 'hex', col: alt.col, row: alt.row, insideCastle },
+              };
+            } else if (
+              unit.startingHex &&
+              !hasDeploymentConflictAtHex(switchedCounters, playerId, targetFactionId, unit.startingHex)
+            ) {
+              const startHexData = getHex(catalog.map, unit.startingHex.col, unit.startingHex.row);
+              switchedCounters[unit.id] = {
+                ...unit,
+                location: {
+                  kind: 'hex',
+                  col: unit.startingHex.col,
+                  row: unit.startingHex.row,
+                  insideCastle: Boolean(startHexData && isCastleHex(startHexData)),
+                },
+              };
+            } else {
+              switchedCounters[unit.id] = {
+                ...unit,
+                ownerPlayerId: null,
+                location: { kind: 'reserve' },
+                cannotActUntilRound: null,
+              };
+            }
+          }
+        }
+
+        const nextCastles = { ...nextState.castles };
+        for (const castle of Object.values(nextCastles)) {
+          if (castle.originalFactionId === targetFactionId && !castle.plundered) {
+            const occupiedByOther = Object.values(switchedCounters).some(
+              (c) =>
+                c.location.kind === 'hex' &&
+                c.location.col === castle.col &&
+                c.location.row === castle.row &&
+                c.ownerPlayerId !== null &&
+                c.ownerPlayerId !== playerId &&
+                (c.type === 'army' || c.type === 'fleet'),
+            );
+            if (!occupiedByOther) {
+              nextCastles[castle.id] = { ...castle, controlledByPlayerId: playerId };
+            }
+          }
+        }
+
         nextState = {
           ...nextState,
           counters: switchedCounters,
+          castles: nextCastles,
           factions: {
             ...nextState.factions,
             [targetFactionId]: {

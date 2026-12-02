@@ -6,12 +6,15 @@ import type {
   PendingDecision,
   PlayerId,
   PlayerView,
+  ReferenceCatalog,
 } from '@/engine/types';
+import { computeCombatMath } from '@/engine/rules/combat';
 import { formatHexLabel } from '@/ui/map-calibration';
 
 interface PendingDecisionPanelProps {
   readonly pending: PendingDecision;
   readonly view: PlayerView;
+  readonly catalog: ReferenceCatalog;
   readonly humanPlayerId: PlayerId;
   readonly eligibleRegularReplacements: readonly CounterId[];
   readonly eligibleMercenaryReserves: readonly CounterId[];
@@ -23,6 +26,7 @@ interface PendingDecisionPanelProps {
 export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   pending,
   view,
+  catalog,
   humanPlayerId,
   eligibleRegularReplacements,
   eligibleMercenaryReserves,
@@ -210,6 +214,11 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
 
   if (pending.kind === 'combat_retreat_choice') {
     const dest = pending.legalDestinations[selectedRetreatDest] ?? pending.legalDestinations[0];
+    const attack = view.turnState.declaredAttacks.find((a) => a.id === pending.attackId);
+    const combatMath = attack
+      ? computeCombatMath(view, catalog, attack.attackerCounterIds, pending.targetHex, pending.playerId)
+      : null;
+    const fmt = (n: number) => `${n >= 0 ? '+' : ''}${n}`;
     return (
       <section className="panel panel--accent" data-testid="retreat-choice-panel">
         <h2>Retreat Before Combat? (Rule 25.2)</h2>
@@ -217,6 +226,22 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
           Your forces at {formatHexLabel(pending.targetHex.col, pending.targetHex.row)} are under
           attack! Attempt retreat (Human 4+, Non-Human 3+) or stand and fight?
         </p>
+        {combatMath && (
+          <div className="glassbox" data-testid="retreat-combat-glassbox">
+            <div className="glassbox-title">If You Stand &amp; Fight</div>
+            <div className="glassbox-row">
+              <span>Attacker ({combatMath.attackerUnitCount})</span>
+              <span className="num">{fmt(combatMath.totalAttackerMod)}</span>
+            </div>
+            <div className="glassbox-row">
+              <span>
+                Defender ({combatMath.defenderUnitCount}
+                {combatMath.mountainPassDoubled ? ' ×2 pass' : ''})
+              </span>
+              <span className="num">{fmt(combatMath.totalDefenderMod)}</span>
+            </div>
+          </div>
+        )}
         {dest && (
           <div className="action-stack">
             <select

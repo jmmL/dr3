@@ -9,6 +9,10 @@ export interface CameraState {
 interface UseMapCameraOptions {
   readonly imageWidth: number;
   readonly imageHeight: number;
+  readonly initialFocusPoint?: { readonly x: number; readonly y: number };
+  readonly rightInset?: number;
+  readonly topInset?: number;
+  readonly bottomInset?: number;
   readonly minZoomRatio?: number;
   readonly maxZoomRatio?: number;
 }
@@ -18,15 +22,26 @@ const DRAG_THRESHOLD_PX = 6;
 export function useMapCamera({
   imageWidth,
   imageHeight,
+  initialFocusPoint,
+  rightInset = 0,
+  topInset = 0,
+  bottomInset = 0,
   minZoomRatio = 0.85,
   maxZoomRatio = 4.5,
 }: UseMapCameraOptions) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [viewportSize, setViewportSize] = useState({ width: 960, height: 740 });
-  const [camera, setCamera] = useState<CameraState>({ x: 0, y: 0, scale: 0.5 });
+  const [viewportSize, setViewportSize] = useState({ width: 1280, height: 860 });
+  const [camera, setCamera] = useState<CameraState>({ x: 0, y: 0, scale: 0.7 });
   const [isDragging, setIsDragging] = useState(false);
 
   const initializedRef = useRef(false);
+  const initialFocusRef = useRef(initialFocusPoint);
+  const rightInsetRef = useRef(rightInset);
+  const topInsetRef = useRef(topInset);
+  const bottomInsetRef = useRef(bottomInset);
+  rightInsetRef.current = rightInset;
+  topInsetRef.current = topInset;
+  bottomInsetRef.current = bottomInset;
   const fitScaleRef = useRef(0.5);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -35,8 +50,9 @@ export function useMapCamera({
   const computeFitScale = useCallback(
     (vw: number, vh: number) => {
       if (vw <= 0 || vh <= 0) return 0.5;
-      const pad = 16;
-      return Math.min((vw - pad) / imageWidth, (vh - pad) / imageHeight);
+      const safeW = Math.max(240, vw - rightInsetRef.current - 24);
+      const safeH = Math.max(160, vh - topInsetRef.current - bottomInsetRef.current - 16);
+      return Math.min(safeW / imageWidth, safeH / imageHeight);
     },
     [imageWidth, imageHeight],
   );
@@ -44,7 +60,7 @@ export function useMapCamera({
   const clampCamera = useCallback(
     (next: CameraState, vw: number, vh: number): CameraState => {
       const fit = computeFitScale(vw, vh);
-      const minScale = Math.max(0.15, fit * minZoomRatio);
+      const minScale = Math.max(0.1, fit * minZoomRatio);
       const maxScale = Math.max(minScale * 2, fit * maxZoomRatio);
       const scale = Math.min(maxScale, Math.max(minScale, next.scale));
 
@@ -71,10 +87,15 @@ export function useMapCamera({
     (vw = viewportSize.width, vh = viewportSize.height) => {
       const fit = computeFitScale(vw, vh);
       fitScaleRef.current = fit;
+      const safeRight = rightInsetRef.current;
+      const safeTop = topInsetRef.current;
+      const safeBottom = bottomInsetRef.current;
+      const availW = Math.max(240, vw - safeRight);
+      const availH = Math.max(160, vh - safeTop - safeBottom);
       setCamera({
         scale: fit,
-        x: (vw - imageWidth * fit) / 2,
-        y: (vh - imageHeight * fit) / 2,
+        x: (availW - imageWidth * fit) / 2,
+        y: safeTop + (availH - imageHeight * fit) / 2,
       });
     },
     [viewportSize.width, viewportSize.height, computeFitScale, imageWidth, imageHeight],
@@ -93,13 +114,22 @@ export function useMapCamera({
 
       if (!initializedRef.current) {
         initializedRef.current = true;
+        const coverScale = Math.max(width / imageWidth, height / imageHeight);
+        const startScale = Math.max(newFit, coverScale * 1.12);
+        const mapW = imageWidth * startScale;
+        const mapH = imageHeight * startScale;
+        const focus = initialFocusRef.current ?? { x: imageWidth / 2, y: imageHeight / 2 };
+        const centerX = Math.max(80, (width - rightInsetRef.current) / 2);
+        const availH = Math.max(160, height - topInsetRef.current - bottomInsetRef.current);
+        const centerY = topInsetRef.current + availH / 2;
+        const rawX = centerX - focus.x * startScale;
+        const rawY = centerY - focus.y * startScale;
         setCamera({
-          scale: newFit,
-          x: (width - imageWidth * newFit) / 2,
-          y: (height - imageHeight * newFit) / 2,
+          scale: startScale,
+          x: Math.min(0, Math.max(width - mapW, rawX)),
+          y: Math.min(0, Math.max(height - mapH, rawY)),
         });
       } else {
-        // Keep current zoom ratio consistent when container resizes (e.g. drawer collapsed/opened)
         const ratio = prevFit > 0 ? newFit / prevFit : 1;
         setCamera((prev) =>
           clampCamera(
@@ -180,13 +210,16 @@ export function useMapCamera({
       const vw = viewportSize.width;
       const vh = viewportSize.height;
       const fit = fitScaleRef.current;
+      const centerX = Math.max(80, (vw - rightInsetRef.current) / 2);
+      const availH = Math.max(160, vh - topInsetRef.current - bottomInsetRef.current);
+      const centerY = topInsetRef.current + availH / 2;
       setCamera((prev) => {
         const targetScale = Math.max(prev.scale, fit * minZoomMultiplier);
         return clampCamera(
           {
             scale: targetScale,
-            x: vw / 2 - mapX * targetScale,
-            y: vh / 2 - mapY * targetScale,
+            x: centerX - mapX * targetScale,
+            y: centerY - mapY * targetScale,
           },
           vw,
           vh,
@@ -317,6 +350,7 @@ export function useMapCamera({
 
   return {
     viewportRef,
+    viewportSize,
     camera,
     zoomPercent,
     isDragging,

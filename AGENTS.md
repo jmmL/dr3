@@ -53,6 +53,10 @@ Code and assets are considered **Good** when they are:
 
 **Learning:** Test complete player handoff and RNG continuation through the boardgame.io client. A shallow domain-state spread can discard top-level replacements, and deterministic dice can still have unreachable outcomes.
 
+**Learning:** 100-game seeded CPU soak tests paired with multi-player stacking invariants catch rare state-transition collisions (such as a `Treacherous` kingdom switching sides in place while stacked with a former ally's mercenaries). Always relocate conflicting units and reconcile active sieges after ownership transitions.
+
+**Learning:** Pure-neighbor geometry (`hasCommonDryNeighbor`) misses coastal bays and river mouths where two opposite-shore hexes share two `seashore` neighbors across water (e.g., Hothior `(10,20)` vs. Shucassam `(11,20)`). Visually audit all water/land/river hexsides against the high-res map into a canonical edge table, enforce it across movement, combat, retreat, advance, siege, and relocation, and back it with graph-connectivity tests plus per-action transition invariants (`validateActionTransition`). Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted unless explicitly authorized.
+
 ## First Steps
 - Review the active plan in `docs/plans/` relevant to the task. The current roadmap is `docs/plans/2026-09-06-solo-game-implementation-plan.md`; its first package is `docs/plans/2026-09-06-runtime-foundations-plan.md`. The March recovery tracker is historical.
 - Confirm no changes are made under `docs/refs/` unless explicitly authorized.

@@ -10,6 +10,7 @@ import type {
 } from '@/engine/types';
 import { fail, hexKey, ok } from '@/engine/types';
 import { getHex, hasTerrain, isCastleHex } from '@/engine/map/hex-grid';
+import { isPortHex } from '@/engine/map/terrain';
 import { canEndMovementAtHex, findReachableHexes } from '@/engine/map/pathfinding';
 import { getActivePlayerId } from './turns';
 import { PERSONALITY_IDS } from './personalities';
@@ -224,6 +225,15 @@ export function moveCounters(
       ? counters[0]!.name
       : `${counters.length} units (${counters[0]!.name} stack)`;
 
+  const modifierTags: string[] = [];
+  if (usedLeader && monarch) {
+    modifierTags.push(`Leader Bonus: ${monarch.name}`);
+  }
+  if (dest.mustStop) {
+    modifierTags.push('Mountain STOP');
+  }
+  const tagSuffix = modifierTags.length > 0 ? ` (${modifierTags.join(', ')})` : '';
+
   return ok({
     ...state,
     revision: state.revision + 1,
@@ -236,7 +246,7 @@ export function moveCounters(
         round: state.round,
         playerId,
         stage: 'movement',
-        message: `${state.players[playerId]!.name} moved ${label} to (${to.col}, ${to.row}) [${dest.cost} MP]${violationNotes.length > 0 ? ` — ${violationNotes.join('; ')}` : ''}.`,
+        message: `${state.players[playerId]!.name} moved ${label} to (${to.col}, ${to.row}) [${dest.cost} MP${tagSuffix}]${violationNotes.length > 0 ? ` — ${violationNotes.join('; ')}` : ''}.`,
         ruleRef: '18.1',
       },
     ],
@@ -410,7 +420,7 @@ export function debarkCounter(
 
   const hex = getHex(catalog.map, to.col, to.row);
   if (!hex) return fail('Invalid debark hex.', '22.4');
-  const isPort = hasTerrain(hex, 'port');
+  const isPort = isPortHex(hex);
   const isValidShore = hasTerrain(hex, 'seashore') && !hasTerrain(hex, 'mountain');
   if (!isPort && !isValidShore) {
     return fail('Units may only debark at a friendly port or non-mountain seashore hex.', '22.4');

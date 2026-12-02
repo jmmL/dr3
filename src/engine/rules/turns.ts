@@ -131,9 +131,14 @@ function applyTrollRegeneration(state: GameState, nextPlayerId: PlayerId): GameS
           other.location.kind === 'hex' &&
           other.location.col === c.startingHex!.col &&
           other.location.row === c.startingHex!.row &&
-          other.ownerPlayerId !== null &&
-          other.ownerPlayerId !== nextPlayerId &&
-          (other.type === 'army' || other.type === 'fleet'),
+          ((other.ownerPlayerId !== null &&
+            other.ownerPlayerId !== nextPlayerId &&
+            (other.type === 'army' || other.type === 'fleet')) ||
+            (other.ownerPlayerId === nextPlayerId &&
+              !other.isMercenary &&
+              other.factionId !== 'mercenary' &&
+              other.factionId !== 'trolls' &&
+              other.type !== 'ambassador')),
       ),
   );
   if (!eliminated || !eliminated.startingHex) return state;

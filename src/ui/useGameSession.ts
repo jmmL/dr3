@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadReferenceCatalog } from '@/data/load-refs';
 import { createInitialGameState } from '@/engine/rules/setup';
 import { applyAction } from '@/engine/reduce';
@@ -22,9 +22,11 @@ import { canCounterMoveThisTurn } from '@/engine/rules/movement';
 import { evaluateSiegeRequirements } from '@/engine/rules/siege';
 import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
 import { getHex, getNeighborCoords } from '@/engine/map/hex-grid';
-import { isPureWaterHex, isSeaAccessibleHex } from '@/engine/map/terrain';
+import { canUnitCrossHexsideForCombat } from '@/engine/map/terrain';
 import { pickCpuActionFromState } from '@/ai/cpu-driver';
+import { buildDevScenario, type DevScenarioId } from '@/engine/scenarios/dev-scenarios';
 import {
+  buildRegressionTestFixture,
   createUndoHistory,
   deserializeSave,
   loadFromLocalStorage,
@@ -77,6 +79,7 @@ export function useGameSession() {
   const [selectedHex, setSelectedHex] = useState<HexCoord | null>(null);
   const [selectedCounterIds, setSelectedCounterIds] = useState<CounterId[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const skipNextSelectionClearRef = useRef(false);
 
   const view = useMemo(() => getPlayerView(state, HUMAN_PLAYER_ID), [state]);
   const activePlayerId = getActivePlayerId(state);
@@ -126,6 +129,10 @@ export function useGameSession() {
   }, [isCpuTurn, activePlayerId, state, catalog, dispatchAction]);
 
   useEffect(() => {
+    if (skipNextSelectionClearRef.current) {
+      skipNextSelectionClearRef.current = false;
+      return;
+    }
     setSelectedCounterIds([]);
   }, [state.stage, state.round, activePlayerId]);
 
@@ -184,17 +191,18 @@ export function useGameSession() {
     const origin = attackers[0]!.location;
     if (origin.kind !== 'hex') return keys;
 
+    const originHex = getHex(catalog.map, origin.col, origin.row);
+    if (!originHex) return keys;
+
     for (const nb of getNeighborCoords(catalog.map, origin.col, origin.row)) {
       const k = hexKey(nb.col, nb.row);
       if (state.turnState.attackedHexKeys.includes(k)) continue;
       if (getOutsideEnemyCombatUnits(state, HUMAN_PLAYER_ID, nb).length === 0) continue;
       const nbHex = getHex(catalog.map, nb.col, nb.row);
       if (!nbHex) continue;
-      const valid = attackers.every((a) => {
-        if (a.type === 'army' && isPureWaterHex(nbHex)) return false;
-        if (a.type === 'fleet' && !isSeaAccessibleHex(nbHex, state, HUMAN_PLAYER_ID)) return false;
-        return true;
-      });
+      const valid = attackers.every((a) =>
+        canUnitCrossHexsideForCombat(catalog.map, state, a.type, originHex, nbHex, HUMAN_PLAYER_ID),
+      );
       if (valid) keys.add(k);
     }
     return keys;
@@ -352,6 +360,44 @@ export function useGameSession() {
     setStatusMessage('Imported save file.');
   };
 
+  const loadScenario = (id: DevScenarioId) => {
+    const built = buildDevScenario(id, catalog);
+    if (
+      built.selectHex &&
+      (built.state.stage === 'movement' || built.state.stage === 'combat')
+    ) {
+      const mine = getCountersAtHex(built.state, built.selectHex.col, built.selectHex.row).filter(
+        (c) => c.ownerPlayerId === HUMAN_PLAYER_ID && c.type !== 'ambassador',
+      );
+      const landMine = mine.filter((c) => c.type !== 'fleet');
+      const fleetMine = mine.filter((c) => c.type === 'fleet');
+      const autoPick = landMine.length > 0 ? landMine : fleetMine;
+      skipNextSelectionClearRef.current =
+        built.state.stage !== state.stage ||
+        built.state.round !== state.round ||
+        getActivePlayerId(built.state) !== activePlayerId;
+      setSelectedCounterIds(autoPick.map((c) => c.id));
+    } else {
+      setSelectedCounterIds([]);
+    }
+    setState(built.state);
+    setUndoHistory(createUndoHistory());
+    setSelectedHex(built.selectHex);
+    setStatusMessage(`Loaded scenario: ${built.meta.title}.`);
+  };
+
+  const exportRegressionTest = () => {
+    const code = buildRegressionTestFixture(state);
+    const blob = new Blob([code], { type: 'text/typescript' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `dr3-regression-r${state.round}-${state.stage}.test.ts`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setStatusMessage('Exported Vitest regression fixture.');
+  };
+
   return {
     catalog,
     state,
@@ -379,10 +425,12 @@ export function useGameSession() {
       ),
     setSelectedCounterIds,
     startNewGame,
+    loadScenario,
     undo,
     save,
     load,
     exportJson,
+    exportRegressionTest,
     importJson,
   };
 }

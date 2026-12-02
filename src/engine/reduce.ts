@@ -1,8 +1,9 @@
 import type { DomainResult, GameAction, GameState, ReferenceCatalog } from '@/engine/types';
+import { ok } from '@/engine/types';
 import { autoPlaceZornUnits, placeZornUnit } from './rules/deployment';
 import { rollRandomEvent, resolveEventLoss, resolveEventReplacement } from './rules/events';
 import { attemptDiplomacy, drawDiplomacyCard, skipDiplomacy } from './rules/diplomacy';
-import { declareSiege, resolveSiege } from './rules/siege';
+import { declareSiege, reconcileActiveSieges, resolveSiege } from './rules/siege';
 import { debarkCounter, embarkCounter, moveCounters, toggleCastlePosition } from './rules/movement';
 import {
   closeAttackDeclarations,
@@ -14,7 +15,7 @@ import {
 } from './rules/combat';
 import { advanceStage, endPlayerTurn } from './rules/turns';
 
-export function applyAction(
+function applyActionCore(
   state: GameState,
   action: GameAction,
   catalog: ReferenceCatalog,
@@ -101,4 +102,19 @@ export function applyAction(
     case 'endPlayerTurn':
       return endPlayerTurn(state, action.playerId);
   }
+}
+
+export function applyAction(
+  state: GameState,
+  action: GameAction,
+  catalog: ReferenceCatalog,
+): DomainResult<GameState> {
+  const result = applyActionCore(state, action, catalog);
+  if (!result.ok) {
+    return result;
+  }
+  if (Object.keys(result.value.activeSieges).length > 0) {
+    return ok(reconcileActiveSieges(result.value, catalog));
+  }
+  return result;
 }

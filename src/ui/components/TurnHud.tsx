@@ -14,7 +14,9 @@ interface TurnHudProps {
   readonly onSave: () => void;
   readonly onLoad: () => void;
   readonly onExport: () => void;
+  readonly onExportRegression: () => void;
   readonly onImportClick: () => void;
+  readonly onOpenScenarios: () => void;
   readonly onOpenNewGame: () => void;
 }
 
@@ -38,7 +40,9 @@ export const TurnHud: React.FC<TurnHudProps> = ({
   onSave,
   onLoad,
   onExport,
+  onExportRegression,
   onImportClick,
+  onOpenScenarios,
   onOpenNewGame,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -157,10 +161,16 @@ export const TurnHud: React.FC<TurnHudProps> = ({
               <button type="button" role="menuitem" onClick={() => runMenuAction(onExport)}>
                 Export Save JSON
               </button>
+              <button type="button" role="menuitem" onClick={() => runMenuAction(onExportRegression)}>
+                Export Regression Test
+              </button>
               <button type="button" role="menuitem" onClick={() => runMenuAction(onImportClick)}>
                 Import Save JSON
               </button>
               <div className="dropdown-divider" />
+              <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenScenarios)}>
+                Dev Scenarios…
+              </button>
               <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenNewGame)}>
                 New Game…
               </button>

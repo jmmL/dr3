@@ -8,6 +8,7 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
+import { explainDiplomacyOdds } from '@/engine/rules/personalities';
 
 interface DiplomacyPanelProps {
   readonly view: PlayerView;
@@ -62,10 +63,20 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
   }, [dipFn, dipTargetInput, neutralFactions, enemyAllies, enemyPlayers]);
 
   if (view.turnState.diplomacyDone) {
+    const latestDipLog = [...view.log]
+      .reverse()
+      .find((entry) => entry.round === view.round && entry.stage === 'diplomacy');
     return (
       <section className="command-card" data-testid="stage-diplomacy-panel">
         <div className="command-title">Step C — Diplomacy Complete</div>
-        <p className="muted">Your ambassador has returned from this turn&apos;s mission.</p>
+        {latestDipLog ? (
+          <div className="glassbox" data-testid="diplomacy-result-box">
+            <div className="glassbox-title">Ambassador Report</div>
+            <p className="muted">{latestDipLog.message}</p>
+          </div>
+        ) : (
+          <p className="muted">Your ambassador has returned from this turn&apos;s mission.</p>
+        )}
         <button
           type="button"
           className="btn-primary"
@@ -80,6 +91,19 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
 
   const isCardFn = dipFn === 'activate' || dipFn === 'deactivate';
   const effectiveCard = hand.includes(dipCard) ? dipCard : '';
+  const selectedCardObj = effectiveCard ? (catalog.diplomacyById.get(effectiveCard) ?? null) : null;
+  const targetFactionObj = isCardFn && dipTarget ? view.factions[dipTarget as FactionId] : undefined;
+  const odds = targetFactionObj
+    ? explainDiplomacyOdds(
+        view,
+        catalog,
+        humanPlayerId,
+        targetFactionObj,
+        dipFn as 'activate' | 'deactivate',
+        selectedCardObj,
+      )
+    : null;
+  const fmtSigned = (n: number) => `${n >= 0 ? '+' : ''}${n}`;
 
   return (
     <section className="command-card" data-testid="stage-diplomacy-panel">
@@ -153,6 +177,49 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
               );
             })}
           </select>
+        )}
+
+        {odds && (
+          <div className="glassbox" data-testid="diplomacy-glassbox">
+            <div className="glassbox-title">
+              Rules Math · Target {odds.threshold}+ (1d6)
+            </div>
+            <div className="glassbox-row">
+              <span>Card ({odds.cardNote ?? 'None'})</span>
+              <span className="num">{fmtSigned(odds.cardModifier)}</span>
+            </div>
+            <div className="glassbox-row">
+              <span>Personality ({odds.personalityName})</span>
+              <span className="num">
+                {odds.personalityRevealed ? fmtSigned(odds.personalityModifier) : '?'}
+              </span>
+            </div>
+            <div className="glassbox-row">
+              <span>Diplomatic Penalty</span>
+              <span className="num">{fmtSigned(odds.penaltyModifier)}</span>
+            </div>
+            <div className="glassbox-row glassbox-row--total">
+              <span>
+                {odds.blockedReason
+                  ? 'Blocked'
+                  : odds.autoSuccess
+                    ? 'Guaranteed'
+                    : odds.neededRoll === null
+                      ? 'Impossible'
+                      : `Need ${odds.neededRoll}+ on 1d6`}
+              </span>
+              <span className="num">
+                {odds.blockedReason
+                  ? '—'
+                  : `${fmtSigned(odds.totalModifier)} (${odds.successChancePercent}%)`}
+              </span>
+            </div>
+            {odds.blockedReason && <div className="glassbox-warn">{odds.blockedReason}</div>}
+            {!odds.blockedReason && !odds.personalityRevealed && (
+              <div className="glassbox-note">{odds.personalityNote}</div>
+            )}
+            {odds.banishmentWarning && <div className="glassbox-warn">{odds.banishmentWarning}</div>}
+          </div>
         )}
 
         <div className="btn-row">

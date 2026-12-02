@@ -3,12 +3,15 @@ import { HexBoard } from '@/ui/components/HexBoard';
 import { TurnHud } from '@/ui/components/TurnHud';
 import { Sidebar } from '@/ui/components/Sidebar';
 import { NewGameModal } from '@/ui/components/NewGameModal';
+import { DevScenariosModal } from '@/ui/components/DevScenariosModal';
 import { HUMAN_PLAYER_ID, useGameSession } from '@/ui/useGameSession';
 
 export const App: React.FC = () => {
   const session = useGameSession();
   const [showNewGame, setShowNewGame] = useState(false);
+  const [showScenarios, setShowScenarios] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(true);
+  const [hoveredHexKey, setHoveredHexKey] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleImportFile: React.ChangeEventHandler<HTMLInputElement> = (event) => {
@@ -35,20 +38,24 @@ export const App: React.FC = () => {
         onSave={session.save}
         onLoad={session.load}
         onExport={session.exportJson}
+        onExportRegression={session.exportRegressionTest}
         onImportClick={() => fileInputRef.current?.click()}
+        onOpenScenarios={() => setShowScenarios(true)}
         onOpenNewGame={() => setShowNewGame(true)}
       />
 
-      <main className={`workspace ${drawerOpen ? 'workspace--with-drawer' : 'workspace--full-map'}`}>
+      <main className="workspace">
         <HexBoard
           view={session.view}
           catalog={session.catalog}
           selectedHex={session.selectedHex}
           focusHex={session.focusHex}
+          drawerOpen={drawerOpen}
           reachableDestinations={session.reachableDestinations}
           highlightedHexCosts={session.highlightedHexCosts}
           attackableHexKeys={session.attackableHexKeys}
           onSelectHex={session.handleSelectHex}
+          onHoverHexKey={setHoveredHexKey}
         />
         {drawerOpen && (
           <Sidebar
@@ -57,6 +64,9 @@ export const App: React.FC = () => {
             humanPlayerId={HUMAN_PLAYER_ID}
             selectedHex={session.selectedHex}
             selectedCounterIds={session.selectedCounterIds}
+            hoveredHexKey={hoveredHexKey}
+            reachableDestinations={session.reachableDestinations}
+            attackableHexKeys={session.attackableHexKeys}
             statusMessage={session.statusMessage}
             isHumanTurn={session.isHumanTurn}
             eligibleSiegeCastles={session.eligibleSiegeCastles}
@@ -87,6 +97,16 @@ export const App: React.FC = () => {
             setShowNewGame(false);
           }}
           onClose={() => setShowNewGame(false)}
+        />
+      )}
+
+      {showScenarios && (
+        <DevScenariosModal
+          onSelectScenario={(id) => {
+            session.loadScenario(id);
+            setShowScenarios(false);
+          }}
+          onClose={() => setShowScenarios(false)}
         />
       )}
     </div>
