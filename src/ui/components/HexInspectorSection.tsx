@@ -8,7 +8,7 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
-import { getHex } from '@/engine/map/hex-grid';
+import { getHex, hasTerrain } from '@/engine/map/hex-grid';
 import { formatHexLabel } from '@/ui/map-calibration';
 import { AnchorIcon, CastleIcon, CrownIcon, ScrollIcon, ShipIcon, SwordsIcon } from './Icons';
 
@@ -71,6 +71,35 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
     castle.controlledByPlayerId === humanPlayerId &&
     selectedCounterIds.length > 0 &&
     selectedCounterIds.every((id) => mySelectableInHex.some((c) => c.id === id));
+
+  const myFleetsInHex = countersInSelectedHex.filter(
+    (c) => c.ownerPlayerId === humanPlayerId && c.type === 'fleet',
+  );
+  const myFleetIds = new Set(myFleetsInHex.map((f) => f.id));
+  const cargoAboardFleetsInHex = Object.values(view.counters).filter(
+    (c) => c.location.kind === 'aboardFleet' && myFleetIds.has(c.location.fleetId),
+  );
+  const canDebarkHere = Boolean(
+    isHumanTurn &&
+      view.stage === 'movement' &&
+      selectedHex &&
+      hexData &&
+      (hasTerrain(hexData, 'port') ||
+        (hasTerrain(hexData, 'seashore') && !hasTerrain(hexData, 'mountain'))),
+  );
+  const findEmbarkFleetFor = (unit: Counter): Counter | undefined => {
+    if (!isHumanTurn || view.stage !== 'movement' || unit.hasMoved) return undefined;
+    if (unit.type !== 'army' && unit.type !== 'monarch') return undefined;
+    return myFleetsInHex.find((fleet) => {
+      if (unit.type === 'monarch') return true;
+      return !Object.values(view.counters).some(
+        (other) =>
+          other.location.kind === 'aboardFleet' &&
+          other.location.fleetId === fleet.id &&
+          other.type === 'army',
+      );
+    });
+  };
 
   return (
     <section className="section-block" data-testid="hex-inspector">
@@ -174,10 +203,76 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
                       <span className="num muted">
                         {c.movementRemaining}/{c.movementAllowance} MP
                       </span>
+                      {(() => {
+                        const targetFleet = isMine ? findEmbarkFleetFor(c) : undefined;
+                        if (!targetFleet) return null;
+                        return (
+                          <button
+                            type="button"
+                            className="btn-inline"
+                            data-testid={`embark-${c.id}`}
+                            onClick={() =>
+                              onDispatch(
+                                {
+                                  type: 'embarkCounter',
+                                  playerId: humanPlayerId,
+                                  counterId: c.id,
+                                  fleetId: targetFleet.id,
+                                },
+                                true,
+                              )
+                            }
+                          >
+                            Embark
+                          </button>
+                        );
+                      })()}
                     </li>
                   );
                 })}
               </ul>
+              {cargoAboardFleetsInHex.length > 0 && (
+                <div className="action-stack" style={{ marginTop: '0.5rem' }} data-testid="fleet-cargo-list">
+                  <strong className="mini-label">Embarked Aboard Fleet(s)</strong>
+                  <ul className="data-list">
+                    {cargoAboardFleetsInHex.map((cargo) => {
+                      const fleetId =
+                        cargo.location.kind === 'aboardFleet' ? cargo.location.fleetId : '';
+                      const fleetName = view.counters[fleetId]?.name ?? fleetId;
+                      return (
+                        <li key={cargo.id} className="data-row">
+                          <span className="check-row">
+                            {unitTypeIcon(cargo.type)}
+                            <span className="unit-name">
+                              {cargo.name} <span className="muted">({fleetName})</span>
+                            </span>
+                          </span>
+                          {canDebarkHere && selectedHex && cargo.ownerPlayerId === humanPlayerId && (
+                            <button
+                              type="button"
+                              className="btn-inline"
+                              data-testid={`debark-${cargo.id}`}
+                              onClick={() =>
+                                onDispatch(
+                                  {
+                                    type: 'debarkCounter',
+                                    playerId: humanPlayerId,
+                                    counterId: cargo.id,
+                                    to: selectedHex,
+                                  },
+                                  true,
+                                )
+                              }
+                            >
+                              Debark
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
               {canToggleCastle && (
                 <div className="btn-row" style={{ marginTop: '0.5rem' }}>
                   <button

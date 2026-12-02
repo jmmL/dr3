@@ -7,14 +7,18 @@ import type {
   HexCoord,
   PlayerId,
   ReferenceCatalog,
+  VpAwardRecord,
 } from '@/engine/types';
 import { fail, hexKey, ok } from '@/engine/types';
 import { getHex, getNeighborCoords, hasTerrain, isAdjacent } from '@/engine/map/hex-grid';
-import { isLandPassableHex, isPureWaterHex, isSeaAccessibleHex } from '@/engine/map/terrain';
+import {
+  canUnitCrossHexsideForCombat,
+  canUnitRetreatAcrossHexside,
+} from '@/engine/map/terrain';
 import { canEndMovementAtHex, getCountersAtHex } from '@/engine/map/pathfinding';
 import { rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
-import { computePersonalityCombatModifier } from './personalities';
+import { explainPersonalityCombatModifier } from './personalities';
 import { resolveMonarchFateRoll } from './siege';
 
 export function getOutsideEnemyCombatUnits(
@@ -131,12 +135,18 @@ export function declareAttack(
     if (c.location.kind !== 'hex' || !isAdjacent(c.location, targetHex)) {
       return fail(`${c.name} is not adjacent to target hex (${targetHex.col}, ${targetHex.row}).`, '25.1.2');
     }
-    // Cross-boundary check (Rule 25.11.4)
-    if (c.type === 'army' && isPureWaterHex(targetHexData)) {
-      return fail('Land units cannot attack across all-sea hexsides.', '25.11.4.1');
+    const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+    if (!fromHexData) {
+      return fail(`Invalid origin hex for ${c.name}.`, '25.7');
     }
-    if (c.type === 'fleet' && !isSeaAccessibleHex(targetHexData, state, playerId) && !hasTerrain(targetHexData, 'seashore') && !hasTerrain(targetHexData, 'port')) {
-      return fail('Fleets cannot attack all-land hexes.', '25.11.4.2');
+    // Cross-boundary check (Rule 25.11.4)
+    if (!canUnitCrossHexsideForCombat(catalog.map, state, c.type, fromHexData, targetHexData, playerId)) {
+      return fail(
+        c.type === 'fleet'
+          ? 'Fleets cannot attack across all-land hexsides or into all-land hexes.'
+          : 'Land units cannot attack across all-sea or all-lake hexsides.',
+        c.type === 'fleet' ? '25.11.4.2' : '25.11.4.1',
+      );
     }
     if (c.type === 'army' || c.type === 'fleet') {
       combatUnitCount += 1;
@@ -229,12 +239,14 @@ export function listLegalRetreatDestinations(
   fromHex: HexCoord,
   defendingUnits: readonly Counter[],
 ): HexCoord[] {
+  const fromHexData = getHex(catalog.map, fromHex.col, fromHex.row);
+  if (!fromHexData) return [];
   const result: HexCoord[] = [];
   for (const nb of getNeighborCoords(catalog.map, fromHex.col, fromHex.row)) {
     const nbHex = getHex(catalog.map, nb.col, nb.row);
     if (!nbHex) continue;
     const terrainOk = defendingUnits.every((u) =>
-      u.type === 'fleet' ? isSeaAccessibleHex(nbHex, state, defenderPlayerId) : isLandPassableHex(nbHex),
+      canUnitRetreatAcrossHexside(catalog.map, state, u.type, fromHexData, nbHex, defenderPlayerId),
     );
     if (!terrainOk) continue;
     if (canEndMovementAtHex(state, defenderPlayerId, defendingUnits, nb.col, nb.row).ok) {
@@ -249,7 +261,7 @@ function eliminateCounters(
   catalog: ReferenceCatalog,
   counterIds: readonly CounterId[],
   opposingPlayerId: PlayerId,
-): { readonly state: GameState; readonly fateNotes: string[] } {
+): { readonly state: GameState; readonly fateNotes: string[]; readonly vpAwards: VpAwardRecord[] } {
   const nextCounters = { ...state.counters };
   const affectedHexKeys = new Set<string>();
 
@@ -280,6 +292,7 @@ function eliminateCounters(
 
   let nextState: GameState = { ...state, counters: nextCounters };
   const fateNotes: string[] = [];
+  const vpAwards: VpAwardRecord[] = [];
 
   // Rule 26.6.1.1: Any monarch stacked in a hex where friendly units were lost in combat rolls Leader Fate
   for (const hKey of affectedHexKeys) {
@@ -299,10 +312,11 @@ function eliminateCounters(
       const res = resolveMonarchFateRoll(nextState, catalog, m.id, opposingPlayerId);
       nextState = res.state;
       if (res.summary) fateNotes.push(res.summary);
+      if (res.vpAward) vpAwards.push(res.vpAward);
     }
   }
 
-  return { state: nextState, fateNotes };
+  return { state: nextState, fateNotes, vpAwards };
 }
 
 function finalizeBattleAndCheckAdvance(
@@ -330,10 +344,16 @@ function finalizeBattleAndCheckAdvance(
   const survivingAttackers = attack.attackerCounterIds.filter((id) => {
     const c = nextCounters[id];
     if (!c || c.location.kind !== 'hex' || !targetHexData) return false;
-    if (c.type === 'fleet') {
-      return isSeaAccessibleHex(targetHexData, state, attack.attackerPlayerId);
-    }
-    return isLandPassableHex(targetHexData);
+    const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+    if (!fromHexData) return false;
+    return canUnitRetreatAcrossHexside(
+      catalog.map,
+      state,
+      c.type,
+      fromHexData,
+      targetHexData,
+      attack.attackerPlayerId,
+    );
   });
 
   let nextPending = state.pendingDecisions;
@@ -363,51 +383,125 @@ function finalizeBattleAndCheckAdvance(
   };
 }
 
-function executeCombatDiceRoll(
-  state: GameState,
+export interface CombatMathBreakdown {
+  readonly attackerUnitCount: number;
+  readonly defenderUnitCount: number;
+  readonly mountainPassDoubled: boolean;
+  readonly effectiveDefenderStrength: number;
+  readonly ratioAttackerMod: number;
+  readonly ratioDefenderMod: number;
+  readonly mountainDefenderBonus: number;
+  readonly attackerPersonalityMod: number;
+  readonly attackerPersonalityNotes: readonly string[];
+  readonly defenderPersonalityMod: number;
+  readonly defenderPersonalityNotes: readonly string[];
+  readonly totalAttackerMod: number;
+  readonly totalDefenderMod: number;
+}
+
+/**
+ * Glass-Box combat modifier breakdown (compatible with both GameState and PlayerView).
+ */
+export function computeCombatMath(
+  state: Pick<GameState, 'counters' | 'factions'>,
   catalog: ReferenceCatalog,
-  attack: DeclaredAttack,
-): GameState {
-  const attackers = attack.attackerCounterIds
+  attackerCounterIds: readonly CounterId[],
+  targetHex: HexCoord,
+  defenderPlayerId: PlayerId,
+): CombatMathBreakdown | null {
+  const targetHexData = getHex(catalog.map, targetHex.col, targetHex.row);
+  if (!targetHexData) return null;
+
+  const attackers = attackerCounterIds
     .map((id) => state.counters[id])
     .filter((c): c is Counter => Boolean(c && c.location.kind === 'hex'));
   const attackingCombat = attackers.filter((c) => c.type === 'army' || c.type === 'fleet');
 
-  const allDefendersAtHex = getCountersAtHex(state, attack.targetHex.col, attack.targetHex.row).filter(
+  const allDefendersAtHex = Object.values(state.counters).filter(
     (c) =>
-      c.ownerPlayerId === attack.defenderPlayerId &&
+      c.ownerPlayerId === defenderPlayerId &&
       c.location.kind === 'hex' &&
+      c.location.col === targetHex.col &&
+      c.location.row === targetHex.row &&
       !c.location.insideCastle,
   );
   const defendingCombat = allDefendersAtHex.filter((c) => c.type === 'army' || c.type === 'fleet');
 
   if (attackingCombat.length === 0 || defendingCombat.length === 0) {
+    return null;
+  }
+
+  const mountainPassDoubled = hasTerrain(targetHexData, 'mountain_pass');
+  const attStrength = attackingCombat.length;
+  const effectiveDefenderStrength = defendingCombat.length * (mountainPassDoubled ? 2 : 1);
+
+  let ratioAttackerMod = 0;
+  let ratioDefenderMod = 0;
+  if (attStrength > effectiveDefenderStrength) {
+    ratioAttackerMod = Math.floor(attStrength / effectiveDefenderStrength) - 1;
+  } else if (effectiveDefenderStrength > attStrength) {
+    ratioDefenderMod = Math.max(1, Math.floor(effectiveDefenderStrength / attStrength) - 1);
+  }
+
+  const mountainDefenderBonus = hasTerrain(targetHexData, 'mountain') ? 1 : 0;
+  const attPers = explainPersonalityCombatModifier(
+    state,
+    attackers.map((c) => c.id),
+  );
+  const defPers = explainPersonalityCombatModifier(
+    state,
+    allDefendersAtHex.map((c) => c.id),
+  );
+
+  return {
+    attackerUnitCount: attStrength,
+    defenderUnitCount: defendingCombat.length,
+    mountainPassDoubled,
+    effectiveDefenderStrength,
+    ratioAttackerMod,
+    ratioDefenderMod,
+    mountainDefenderBonus,
+    attackerPersonalityMod: attPers.total,
+    attackerPersonalityNotes: attPers.notes,
+    defenderPersonalityMod: defPers.total,
+    defenderPersonalityNotes: defPers.notes,
+    totalAttackerMod: ratioAttackerMod + attPers.total,
+    totalDefenderMod: ratioDefenderMod + mountainDefenderBonus + defPers.total,
+  };
+}
+
+function executeCombatDiceRoll(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  attack: DeclaredAttack,
+): GameState {
+  const math = computeCombatMath(
+    state,
+    catalog,
+    attack.attackerCounterIds,
+    attack.targetHex,
+    attack.defenderPlayerId,
+  );
+  if (!math) {
     return finalizeBattleAndCheckAdvance(state, catalog, attack);
   }
 
-  const targetHexData = getHex(catalog.map, attack.targetHex.col, attack.targetHex.row)!;
-  const attStrength = attackingCombat.length;
-  // Rule 19.12.2 / 25.11.2: Mountain pass doubles defender combat strength
-  const defStrength =
-    defendingCombat.length * (hasTerrain(targetHexData, 'mountain_pass') ? 2 : 1);
+  const attackers = attack.attackerCounterIds
+    .map((id) => state.counters[id])
+    .filter((c): c is Counter => Boolean(c && c.location.kind === 'hex'));
+  const attackingCombat = attackers.filter((c) => c.type === 'army' || c.type === 'fleet');
+  const defendingCombat = getCountersAtHex(state, attack.targetHex.col, attack.targetHex.row).filter(
+    (c) =>
+      c.ownerPlayerId === attack.defenderPlayerId &&
+      c.location.kind === 'hex' &&
+      !c.location.insideCastle &&
+      (c.type === 'army' || c.type === 'fleet'),
+  );
 
-  // Rule 25.4 strength ratio modifier
-  let attMod = 0;
-  let defMod = 0;
-  if (attStrength > defStrength) {
-    attMod += Math.floor(attStrength / defStrength) - 1;
-  } else if (defStrength > attStrength) {
-    defMod += Math.max(1, Math.floor(defStrength / attStrength) - 1);
-  }
-
-  // Rule 25.11.1: Mountain adds +1 to defender's combat die roll
-  if (hasTerrain(targetHexData, 'mountain')) {
-    defMod += 1;
-  }
-
-  // Personality combat modifiers (Disciplined +1, Negligent -1, Genius +1)
-  attMod += computePersonalityCombatModifier(state, attackers.map((c) => c.id));
-  defMod += computePersonalityCombatModifier(state, allDefendersAtHex.map((c) => c.id));
+  const attStrength = math.attackerUnitCount;
+  const defStrength = math.effectiveDefenderStrength;
+  const attMod = math.totalAttackerMod;
+  const defMod = math.totalDefenderMod;
 
   const attRoll = rollDie(state.rng, 6);
   const defRoll = rollDie(attRoll.rng, 6);
@@ -427,6 +521,19 @@ function executeCombatDiceRoll(
     defLosses = Math.min(defendingCombat.length, tieLoss);
   }
 
+  const defDetailParts = [
+    ...(math.mountainPassDoubled ? ['2× pass'] : []),
+    ...(math.mountainDefenderBonus > 0 ? ['+1 mountain'] : []),
+    ...(math.ratioDefenderMod > 0 ? [`+${math.ratioDefenderMod} ratio`] : []),
+    ...math.defenderPersonalityNotes,
+  ];
+  const attDetailParts = [
+    ...(math.ratioAttackerMod > 0 ? [`+${math.ratioAttackerMod} ratio`] : []),
+    ...math.attackerPersonalityNotes,
+  ];
+  const attDetail = attDetailParts.length > 0 ? ` [${attDetailParts.join(', ')}]` : '';
+  const defDetail = defDetailParts.length > 0 ? ` [${defDetailParts.join(', ')}]` : '';
+
   let nextState: GameState = {
     ...state,
     rng: defRoll.rng,
@@ -437,7 +544,7 @@ function executeCombatDiceRoll(
         round: state.round,
         playerId: attack.attackerPlayerId,
         stage: 'combat',
-        message: `Battle at (${attack.targetHex.col}, ${attack.targetHex.row}): Attacker (${attStrength}) rolled ${attRoll.value}${attMod >= 0 ? `+${attMod}` : attMod}=${attTotal} vs Defender (${defStrength}) rolled ${defRoll.value}${defMod >= 0 ? `+${defMod}` : defMod}=${defTotal} → Losses: Att ${attLosses}, Def ${defLosses}.`,
+        message: `Battle at (${attack.targetHex.col}, ${attack.targetHex.row}): Attacker (${attStrength})${attDetail} rolled ${attRoll.value}${attMod >= 0 ? `+${attMod}` : attMod}=${attTotal} vs Defender (${defStrength})${defDetail} rolled ${defRoll.value}${defMod >= 0 ? `+${defMod}` : defMod}=${defTotal} → Losses: Att ${attLosses}, Def ${defLosses}.`,
         ruleRef: '25.3',
       },
     ],
@@ -446,6 +553,7 @@ function executeCombatDiceRoll(
 
   // Apply automatic total wipes; prompt owner via PendingDecision whenever partial loss selection is needed
   const fateNotes: string[] = [];
+  const vpAwards: VpAwardRecord[] = [];
   let pendingAttChoice = false;
   let pendingDefChoice = false;
 
@@ -458,6 +566,7 @@ function executeCombatDiceRoll(
     );
     nextState = res.state;
     fateNotes.push(...res.fateNotes);
+    vpAwards.push(...res.vpAwards);
   } else if (attLosses > 0) {
     pendingAttChoice = true;
   }
@@ -471,11 +580,12 @@ function executeCombatDiceRoll(
     );
     nextState = res.state;
     fateNotes.push(...res.fateNotes);
+    vpAwards.push(...res.vpAwards);
   } else if (defLosses > 0) {
     pendingDefChoice = true;
   }
 
-  if (fateNotes.length > 0) {
+  if (fateNotes.length > 0 || vpAwards.length > 0) {
     nextState = {
       ...nextState,
       log: [
@@ -487,6 +597,7 @@ function executeCombatDiceRoll(
           stage: 'combat',
           message: fateNotes.join(' '),
           ruleRef: '26.6',
+          ...(vpAwards.length > 0 ? { vpAwards } : {}),
         },
       ],
       nextLogId: nextState.nextLogId + 1,
@@ -787,6 +898,7 @@ export function resolveCasualtyChoice(
         stage: 'combat',
         message: `${state.players[playerId]!.name} eliminated ${unique.map((id) => state.counters[id]!.name).join(', ')}.${elim.fateNotes.length > 0 ? ` ${elim.fateNotes.join(' ')}` : ''}`,
         ruleRef: '25.3.5',
+        ...(elim.vpAwards.length > 0 ? { vpAwards: elim.vpAwards } : {}),
       },
     ],
     nextLogId: elim.state.nextLogId + 1,

@@ -7,6 +7,7 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
+import type { ReachableDestination } from '@/engine/map/pathfinding';
 import { StageActionPanel } from './StageActionPanel';
 import { HexInspectorSection } from './HexInspectorSection';
 import { ScrollIcon } from './Icons';
@@ -20,6 +21,9 @@ interface SidebarProps {
   readonly humanPlayerId: PlayerId;
   readonly selectedHex: HexCoord | null;
   readonly selectedCounterIds: readonly CounterId[];
+  readonly hoveredHexKey: string | null;
+  readonly reachableDestinations: ReadonlyMap<string, ReachableDestination>;
+  readonly attackableHexKeys: ReadonlySet<string>;
   readonly statusMessage: string | null;
   readonly isHumanTurn: boolean;
   readonly eligibleSiegeCastles: readonly string[];
@@ -38,6 +42,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   humanPlayerId,
   selectedHex,
   selectedCounterIds,
+  hoveredHexKey,
+  reachableDestinations,
+  attackableHexKeys,
   statusMessage,
   isHumanTurn,
   eligibleSiegeCastles,
@@ -80,6 +87,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           humanPlayerId={humanPlayerId}
           isHumanTurn={isHumanTurn}
           selectedCounterIds={selectedCounterIds}
+          hoveredHexKey={hoveredHexKey}
+          reachableDestinations={reachableDestinations}
+          attackableHexKeys={attackableHexKeys}
           eligibleSiegeCastles={eligibleSiegeCastles}
           eligibleRegularReplacements={eligibleRegularReplacements}
           eligibleMercenaryReserves={eligibleMercenaryReserves}

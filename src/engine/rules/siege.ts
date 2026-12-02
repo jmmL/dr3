@@ -6,10 +6,17 @@ import type {
   GameState,
   PlayerId,
   ReferenceCatalog,
+  VpAwardRecord,
 } from '@/engine/types';
 import { fail, hexKey, ok } from '@/engine/types';
 import { getHex, getNeighborCoords, hasTerrain, hexDistance } from '@/engine/map/hex-grid';
-import { isPureWaterHex } from '@/engine/map/terrain';
+import {
+  canUnitCrossHexsideForCombat,
+  isCoastalHex,
+  isLandBoundaryBlockedForFleet,
+  isPureWaterHex,
+  isWaterBoundaryBlockedForLand,
+} from '@/engine/map/terrain';
 import { rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
 import { PERSONALITY_IDS } from './personalities';
@@ -26,10 +33,11 @@ export interface SiegeValidation {
  * Evaluates Rule 17.1 (3 siege requirements) + Rule 17.3 (Zone of Siege) + Rule 17.11 (port fleet requirement).
  */
 export function evaluateSiegeRequirements(
-  state: GameState,
+  state: Pick<GameState, 'castles' | 'counters' | 'turnState' | 'round'>,
   catalog: ReferenceCatalog,
   playerId: PlayerId,
   castleId: CastleId,
+  options?: { readonly ignoreBadOmens?: boolean },
 ): SiegeValidation {
   const castle = state.castles[castleId];
   if (!castle) {
@@ -42,6 +50,10 @@ export function evaluateSiegeRequirements(
     return { ok: false, reason: 'You already control this castle.', besiegingCounterIds: [], insideDefenderIds: [], totalDefense: 0 };
   }
 
+  const castleHex = getHex(catalog.map, castle.col, castle.row);
+  if (!castleHex) {
+    return { ok: false, reason: 'Castle hex not found.', besiegingCounterIds: [], insideDefenderIds: [], totalDefense: 0 };
+  }
   const castleNeighbors = getNeighborCoords(catalog.map, castle.col, castle.row);
   const neighborKeySet = new Set(castleNeighbors.map((n) => hexKey(n.col, n.row)));
 
@@ -66,7 +78,17 @@ export function evaluateSiegeRequirements(
 
     if (c.ownerPlayerId === playerId && neighborKeySet.has(hexKey(c.location.col, c.location.row))) {
       if (c.cannotActUntilRound !== null && state.round < c.cannotActUntilRound) continue;
-      if (c.factionId !== 'mercenary' && state.turnState.badOmensFactionId === c.factionId) continue;
+      if (
+        !options?.ignoreBadOmens &&
+        c.factionId !== 'mercenary' &&
+        state.turnState.badOmensFactionId === c.factionId
+      ) {
+        continue;
+      }
+      const unitHex = getHex(catalog.map, c.location.col, c.location.row);
+      if (!unitHex || !canUnitCrossHexsideForCombat(catalog.map, state, c.type, unitHex, castleHex, playerId)) {
+        continue;
+      }
       besiegingCounters.push(c);
     }
   }
@@ -110,6 +132,8 @@ export function evaluateSiegeRequirements(
   for (const unit of besiegingCounters) {
     if (unit.location.kind !== 'hex') continue;
     const uCoord = { col: unit.location.col, row: unit.location.row };
+    const unitHex = getHex(catalog.map, uCoord.col, uCoord.row);
+    if (!unitHex) continue;
     coveredKeys.add(hexKey(uCoord.col, uCoord.row));
 
     // Zone of Siege extends 1 hex around castle in either direction from adjacent unit
@@ -118,11 +142,17 @@ export function evaluateSiegeRequirements(
       const adjHex = getHex(catalog.map, adj.col, adj.row);
       if (!adjHex) continue;
       if (unit.type === 'fleet') {
-        if (hasTerrain(adjHex, 'sea') || hasTerrain(adjHex, 'seashore') || hasTerrain(adjHex, 'port')) {
+        if (
+          (hasTerrain(adjHex, 'sea') || isCoastalHex(adjHex)) &&
+          !isLandBoundaryBlockedForFleet(catalog.map, unitHex, adjHex)
+        ) {
           coveredKeys.add(hexKey(adj.col, adj.row));
         }
       } else {
-        if (!isPureWaterHex(adjHex)) {
+        // Rule 17.3: Land ZOS covers land and coastal hexes (and inland lake hexes are not inhibited),
+        // but does not cross all-sea hexsides or enter open sea.
+        const isOpenSea = hasTerrain(adjHex, 'sea') && isPureWaterHex(adjHex);
+        if (!isOpenSea && (!isWaterBoundaryBlockedForLand(catalog.map, unitHex, adjHex) || hasTerrain(adjHex, 'lake'))) {
           coveredKeys.add(hexKey(adj.col, adj.row));
         }
       }
@@ -145,6 +175,59 @@ export function evaluateSiegeRequirements(
     besiegingCounterIds: besiegingCounters.map((c) => c.id),
     insideDefenderIds,
     totalDefense,
+  };
+}
+
+export interface SiegeMathBreakdown {
+  readonly castleId: CastleId;
+  readonly castleName: string;
+  readonly intrinsicDefense: number;
+  readonly insideDefenderCount: number;
+  readonly totalDefense: number;
+  readonly besiegingCount: number;
+  readonly ratioModifier: number;
+  readonly threshold: 6;
+  readonly neededRoll: number;
+  readonly isPort: boolean;
+  readonly plunderVp: number;
+  readonly valid: boolean;
+  readonly reason?: string;
+}
+
+/**
+ * Glass-Box siege odds & VP breakdown (compatible with both GameState and PlayerView).
+ */
+export function computeSiegeMath(
+  state: Pick<GameState, 'castles' | 'counters' | 'turnState' | 'round'>,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  castleId: CastleId,
+): SiegeMathBreakdown | null {
+  const castle = state.castles[castleId];
+  if (!castle) return null;
+  const check = evaluateSiegeRequirements(state, catalog, playerId, castleId);
+  const totalDefense = Math.max(1, check.totalDefense);
+  const besiegingCount = check.besiegingCounterIds.length;
+  const ratioModifier = check.ok
+    ? Math.max(0, Math.floor(besiegingCount / totalDefense) - 1)
+    : 0;
+  const neededRoll = Math.max(1, 6 - ratioModifier);
+  const plunderVp = castle.intrinsicDefense * (castle.isRoyal ? 10 : 5);
+
+  return {
+    castleId,
+    castleName: castle.name,
+    intrinsicDefense: castle.intrinsicDefense,
+    insideDefenderCount: check.insideDefenderIds.length,
+    totalDefense: check.totalDefense,
+    besiegingCount,
+    ratioModifier,
+    threshold: 6,
+    neededRoll,
+    isPort: castle.isPort,
+    plunderVp,
+    valid: check.ok,
+    ...(check.reason ? { reason: check.reason } : {}),
   };
 }
 
@@ -208,7 +291,7 @@ export function resolveMonarchFateRoll(
   catalog: ReferenceCatalog,
   monarchId: CounterId,
   opposingPlayerId: PlayerId,
-): { readonly state: GameState; readonly summary: string } {
+): { readonly state: GameState; readonly summary: string; readonly vpAward?: VpAwardRecord } {
   const monarch = state.counters[monarchId];
   if (!monarch || monarch.type !== 'monarch') {
     return { state, summary: '' };
@@ -350,6 +433,12 @@ export function resolveMonarchFateRoll(
     summary: isKill
       ? `${monarch.name} was KILLED (fate roll 1)! ${captor.name} earned +${vpAward} VP.`
       : `${monarch.name} was CAPTURED (fate roll 6)! ${captor.name} earned +${vpAward} VP.`,
+    vpAward: {
+      playerId: opposingPlayerId,
+      amount: vpAward,
+      cause: isKill ? 'monarch_kill' : 'monarch_capture',
+      targetId: monarchId,
+    },
   };
 }
 
@@ -404,8 +493,9 @@ export function resolveSiege(
   }
 
   const castle = state.castles[castleId]!;
+  const siegeMath = computeSiegeMath(state, catalog, playerId, castleId)!;
   // Rule 17.9: modifier = floor(attacking / (defending + intrinsic)) - 1
-  const modifier = Math.max(0, Math.floor(check.besiegingCounterIds.length / check.totalDefense) - 1);
+  const modifier = siegeMath.ratioModifier;
   const roll = rollDie(state.rng, 6);
   const modified = roll.value + modifier;
 
@@ -426,6 +516,8 @@ export function resolveSiege(
     },
   };
 
+  const formulaDesc = `[${siegeMath.besiegingCount} besiegers vs ${siegeMath.intrinsicDefense} castle + ${siegeMath.insideDefenderCount} garrison = ${siegeMath.totalDefense} def; mod +${modifier}]`;
+
   if (modified < 6) {
     return ok({
       ...nextState,
@@ -436,7 +528,7 @@ export function resolveSiege(
           round: state.round,
           playerId,
           stage: 'siegeResolution',
-          message: `Siege of ${castle.name}: rolled ${roll.value} + ${modifier} = ${modified} (needs 6+). Siege continues.`,
+          message: `Siege of ${castle.name} ${formulaDesc}: rolled ${roll.value} + ${modifier} = ${modified} (needs 6+). Siege continues.`,
           ruleRef: '17.8.3',
         },
       ],
@@ -493,10 +585,19 @@ export function resolveSiege(
   };
 
   const fateNotes: string[] = [];
+  const vpAwards: VpAwardRecord[] = [
+    {
+      playerId,
+      amount: vpAward,
+      cause: 'castle_plunder',
+      targetId: castleId,
+    },
+  ];
   for (const mid of insideMonarchs) {
     const res = resolveMonarchFateRoll(nextState, catalog, mid, playerId);
     nextState = res.state;
     if (res.summary) fateNotes.push(res.summary);
+    if (res.vpAward) vpAwards.push(res.vpAward);
   }
 
   return ok({
@@ -508,10 +609,61 @@ export function resolveSiege(
         round: state.round,
         playerId,
         stage: 'siegeResolution',
-        message: `Siege of ${castle.name} SUCCEEDED (${roll.value} + ${modifier} = ${modified})! Castle plundered (+${vpAward} VP).${fateNotes.length > 0 ? ` ${fateNotes.join(' ')}` : ''}`,
+        message: `Siege of ${castle.name} ${formulaDesc} SUCCEEDED (rolled ${roll.value} + ${modifier} = ${modified})! Castle plundered (+${vpAward} VP).${fateNotes.length > 0 ? ` ${fateNotes.join(' ')}` : ''}`,
         ruleRef: '17.8.4',
+        vpAwards,
       },
     ],
     nextLogId: state.nextLogId + 1,
   });
+}
+
+/**
+ * Re-evaluates all active sieges after state mutations (moves, retreats, casualties, deactivations)
+ * and lifts any siege whose structural encirclement or ownership requirements no longer hold.
+ */
+export function reconcileActiveSieges(
+  state: GameState,
+  catalog: ReferenceCatalog,
+): GameState {
+  const entries = Object.entries(state.activeSieges);
+  if (entries.length === 0) return state;
+
+  let nextSieges: Record<CastleId, GameState['activeSieges'][CastleId]> | null = null;
+  const liftedLogs: GameState['log'][number][] = [];
+  let nextLogId = state.nextLogId;
+
+  for (const [castleId, siege] of entries) {
+    const castle = state.castles[castleId];
+    const besieger = state.players[siege.besiegerPlayerId];
+    const check =
+      castle && besieger && !besieger.eliminated
+        ? evaluateSiegeRequirements(state, catalog, siege.besiegerPlayerId, castleId, {
+            ignoreBadOmens: true,
+          })
+        : { ok: false, reason: 'Besieger eliminated or castle missing.' };
+
+    if (!check.ok) {
+      if (!nextSieges) {
+        nextSieges = { ...state.activeSieges };
+      }
+      delete nextSieges[castleId];
+      liftedLogs.push({
+        id: nextLogId++,
+        round: state.round,
+        playerId: siege.besiegerPlayerId,
+        stage: state.phase === 'gameover' ? 'gameover' : state.stage,
+        message: `Siege of ${castle?.name ?? castleId} lifted: ${check.reason ?? 'requirements no longer met'}.`,
+        ruleRef: '17.1',
+      });
+    }
+  }
+
+  if (!nextSieges) return state;
+  return {
+    ...state,
+    activeSieges: nextSieges,
+    log: [...state.log, ...liftedLogs],
+    nextLogId,
+  };
 }

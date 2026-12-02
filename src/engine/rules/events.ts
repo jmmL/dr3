@@ -57,6 +57,18 @@ export function listEligibleRegularReplacements(
       if (!c.startingHex) return false;
       if (c.startingCityId && state.activeSieges[c.startingCityId]) return false;
       if (hasEnemyCombatUnitAtHex(state, playerId, c.startingHex)) return false;
+      const alliedConflict = Object.values(state.counters).some(
+        (other) =>
+          other.location.kind === 'hex' &&
+          other.location.col === c.startingHex!.col &&
+          other.location.row === c.startingHex!.row &&
+          other.ownerPlayerId === playerId &&
+          !other.isMercenary &&
+          other.factionId !== 'mercenary' &&
+          other.factionId !== c.factionId &&
+          other.type !== 'ambassador',
+      );
+      if (alliedConflict) return false;
       return true;
     })
     .map((c) => c.id);

@@ -27,20 +27,20 @@ Living backlog for the `codex/v2-clean-rebuild` pure-TypeScript implementation o
 
 ## Epic 2 — Rules Confidence & Verification Tooling
 
-- [ ] **Visual Map Edge & Terrain Audit Overlay (Dev Mode)**
+- [x] **Visual Map Edge & Terrain Audit Overlay (Dev Mode)**
   - Toggleable overlay on `HexBoard` drawing red bars on every blocked all-sea/all-lake hexside, blue bars on every major-river crossing, and terrain/kingdom labels directly over `minaria-map-hires.jpg`.
   - Visually audit every bay, peninsula, island, lake, and river mouth across all 1,070 hexes against the printed map.
-- [ ] **Glass-Box Rules Math in UI**
+- [x] **Glass-Box Rules Math in UI**
   - Show explicit modifier breakdowns before and after actions:
     - Movement: step-by-step terrain costs, Leader Movement Bonus, Home Country Bonus, mountain stop flags.
     - Diplomacy: card bonus + personality modifier − diplomatic penalty vs. `6+` / `7+` threshold.
     - Combat & Siege: strength ratio formula, mountain pass `2×`, mountain `+1`, personality combat bonuses, and die rolls.
-- [ ] **Rulebook Coverage Matrix (`DR3_Rulebook.pdf` → Vitest)**
+- [x] **Rulebook Coverage Matrix (`DR3_Rulebook.pdf` → Vitest)**
   - Maintain a section-by-section checklist (Sections 1–31) linking each Basic Game rule directly to executable `applyAction` Vitest scenarios (using `docs/conformance/` strictly as a read-only edge-case checklist).
-- [ ] **Expanded Global Invariants & 100-Game Soak Telemetry**
-  - Extend `src/engine/invariants.ts` to assert end-of-movement allied stacking legality, `0 ≤ movementRemaining ≤ movementAllowance`, active siege validity, and causal VP accounting.
-  - Add `npm run test:soak` running 100 seeded 2-player and 6-player 20-round CPU games, reporting telemetry (activations, deactivations, battles, retreats, sieges, plunders, monarch deaths, VP distribution) and asserting 0 illegal actions and 0 stalls.
-- [ ] **Dev Scenario Picker & Export-as-Regression-Test**
+- [x] **Expanded Global Invariants & 250-Game Soak Telemetry**
+  - Extend `src/engine/invariants.ts` to assert end-of-movement allied stacking legality, `0 ≤ movementRemaining ≤ movementAllowance`, active siege validity, causal VP accounting, and per-action transition invariants (`validateActionTransition`).
+  - Add `npm run test:soak` running 250 seeded 2P–6P 20-round CPU games across all 11 home kingdoms, reporting telemetry (moves, fleet moves, major-river crossings, activations, deactivations, battles, retreats, sieges, plunders, monarch deaths, VP distribution) and asserting 0 illegal actions, 0 stalls, 0 invariant/transition violations, and zero failures under negative-action fuzzing, mid-game save/load round-trips, and `PlayerView` isolation checks.
+- [x] **Dev Scenario Picker & Export-as-Regression-Test**
   - One-click test scenarios (*Mountain Pass Ambush*, *Castle Siege*, *Amphibious Landing*, *Treacherous Diplomacy*, *Zorn Setup*) to playtest rare interactions immediately.
   - Keep deterministic JSON save exports compatible with Vitest fixtures so any playtest bug becomes a permanent regression test.
 
@@ -48,8 +48,8 @@ Living backlog for the `codex/v2-clean-rebuild` pure-TypeScript implementation o
 
 ## Epic 3 — Tighten Existing Partial Rules & Edge Cases
 
-- [ ] **Audited Blocked Coastal Hexside Table (`Rule 19.8.4`)**
-  - Lock down an explicit audited table of blocked sea-channel hexsides where opposite-shore `seashore` hexes touch (e.g., Hothior `(10,20)/(11,19)` vs. Shucassam `(11,20)` across *The Deep*, Serpent Bay, Sea of Zett).
+- [x] **Audited Blocked Coastal Hexside Table (`Rule 19.8.4`)**
+  - Locked down visually-audited hexside tables in `src/engine/map/audited-edges.ts` (`66` all-sea/all-lake blocked water hexsides, `32` all-land fleet-blocked coastal hexsides, `21` major-river crossing hexsides) enforced uniformly across movement, pathfinding, combat declarations, retreats, advances, siege Zone of Siege, diplomacy relocation, CPU, and UI, plus Bartertown/Freeport non-castle port recognition (`Rule 20.3.1`).
 - [ ] **Combat Completeness & Retreat Edge Cases (`Rule 25`)**
   - Enforce Rule `25.12.1` in `closeAttackDeclarations` (if any combat unit in a hex attacks, all eligible combat units in that hex must be assigned to an attack).
   - Implement allied unit displacement on retreat (`25.2.6`–`25.2.8`, forbidding place-swapping).

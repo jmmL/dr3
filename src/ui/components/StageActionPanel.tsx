@@ -7,9 +7,14 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
-import { formatHexLabel } from '@/ui/map-calibration';
+import {
+  explainMovementRoute,
+  type ReachableDestination,
+} from '@/engine/map/pathfinding';
+import { computeSiegeMath } from '@/engine/rules/siege';
 import { PendingDecisionPanel } from './PendingDecisionPanel';
 import { DiplomacyPanel } from './DiplomacyPanel';
+import { CombatStagePanel } from './CombatStagePanel';
 
 interface StageActionPanelProps {
   readonly view: PlayerView;
@@ -17,6 +22,9 @@ interface StageActionPanelProps {
   readonly humanPlayerId: PlayerId;
   readonly isHumanTurn: boolean;
   readonly selectedCounterIds: readonly CounterId[];
+  readonly hoveredHexKey: string | null;
+  readonly reachableDestinations: ReadonlyMap<string, ReachableDestination>;
+  readonly attackableHexKeys: ReadonlySet<string>;
   readonly eligibleSiegeCastles: readonly string[];
   readonly eligibleRegularReplacements: readonly CounterId[];
   readonly eligibleMercenaryReserves: readonly CounterId[];
@@ -31,6 +39,9 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
   humanPlayerId,
   isHumanTurn,
   selectedCounterIds,
+  hoveredHexKey,
+  reachableDestinations,
+  attackableHexKeys,
   eligibleSiegeCastles,
   eligibleRegularReplacements,
   eligibleMercenaryReserves,
@@ -47,6 +58,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
       <PendingDecisionPanel
         pending={view.pendingDecision}
         view={view}
+        catalog={catalog}
         humanPlayerId={humanPlayerId}
         eligibleRegularReplacements={eligibleRegularReplacements}
         eligibleMercenaryReserves={eligibleMercenaryReserves}
@@ -164,6 +176,9 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
         s.besiegerPlayerId === humanPlayerId &&
         !view.turnState.resolvedSiegeCastleIds.includes(s.castleId),
     );
+    const latestSiegeLog = [...view.log]
+      .reverse()
+      .find((entry) => entry.round === view.round && entry.stage === 'siegeResolution');
     return (
       <section className="command-card" data-testid="stage-siege-panel">
         <div className="command-title">Step D — Resolve Sieges</div>
@@ -171,21 +186,55 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
           <p className="muted">No active sieges to resolve this turn.</p>
         ) : (
           <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
-            {mySieges.map((s) => (
-              <button
-                key={s.castleId}
-                type="button"
-                className="btn-primary"
-                onClick={() =>
-                  onDispatch(
-                    { type: 'resolveSiege', playerId: humanPlayerId, castleId: s.castleId },
-                    false,
-                  )
-                }
-              >
-                Roll Siege of {view.castles[s.castleId]?.name ?? s.castleId}
-              </button>
-            ))}
+            {mySieges.map((s) => {
+              const math = computeSiegeMath(view, catalog, humanPlayerId, s.castleId);
+              return (
+                <div key={s.castleId} className="action-stack">
+                  {math && (
+                    <div className="glassbox" data-testid="siege-glassbox">
+                      <div className="glassbox-title">
+                        Siege Math · {math.castleName}
+                      </div>
+                      <div className="glassbox-row">
+                        <span>Besiegers vs Defense</span>
+                        <span className="num">
+                          {math.besiegingCount} vs {math.intrinsicDefense}+{math.insideDefenderCount}=
+                          {math.totalDefense}
+                        </span>
+                      </div>
+                      <div className="glassbox-row glassbox-row--total">
+                        <span>Ratio Mod · Need {math.neededRoll}+ (6+)</span>
+                        <span className="num">
+                          +{math.ratioModifier} · +{math.plunderVp} VP
+                        </span>
+                      </div>
+                      {!math.valid && math.reason && (
+                        <div className="glassbox-warn">{math.reason}</div>
+                      )}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    data-testid={`resolve-siege-${s.castleId}`}
+                    onClick={() =>
+                      onDispatch(
+                        { type: 'resolveSiege', playerId: humanPlayerId, castleId: s.castleId },
+                        false,
+                      )
+                    }
+                  >
+                    Roll Siege of {view.castles[s.castleId]?.name ?? s.castleId}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {latestSiegeLog && (
+          <div className="glassbox" data-testid="siege-result-box">
+            <div className="glassbox-title">Siege Result</div>
+            <p className="muted">{latestSiegeLog.message}</p>
           </div>
         )}
         <button
@@ -217,6 +266,11 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
           ? monarch.movementRemaining
           : Math.min(...selected.map((c) => c.movementRemaining));
     const homeName = catalog.factions.get(view.players[humanPlayerId]!.homeFactionId)?.name;
+    const hoveredDest = hoveredHexKey ? reachableDestinations.get(hoveredHexKey) : undefined;
+    const routeMath =
+      hoveredDest && selected.length > 0
+        ? explainMovementRoute(view, catalog, humanPlayerId, selected, hoveredDest)
+        : null;
 
     return (
       <section className="command-card" data-testid="stage-movement-panel">
@@ -237,20 +291,60 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
             Select a stack on the map, adjust units in Inspect, then click a highlighted hex to move.
           </p>
         )}
+        {routeMath && (
+          <div className="glassbox" data-testid="movement-glassbox">
+            <div className="glassbox-title">
+              Route Math · {routeMath.totalCost} MP ({routeMath.remainingAfter} left
+              {routeMath.mustStop ? ' · STOP' : ''})
+            </div>
+            {routeMath.usesLeaderBonus && (
+              <div className="glassbox-note">
+                Leader Bonus ({routeMath.leaderName}): {routeMath.baseMp} → {routeMath.budget} MP
+              </div>
+            )}
+            <ul className="glassbox-steps">
+              {routeMath.steps.map((step, idx) => (
+                <li key={`${step.to.col},${step.to.row},${idx}`}>
+                  <span className="num">
+                    ({step.to.col},{step.to.row})
+                  </span>
+                  :{' '}
+                  {step.terms
+                    .map((t) => `${t.label} ${t.cost}${t.note ? ` (${t.note})` : ''}`)
+                    .join(' + ')}{' '}
+                  = <strong className="num">{step.totalCost}</strong>
+                </li>
+              ))}
+            </ul>
+            {routeMath.borderViolations.length > 0 && (
+              <div className="glassbox-warn">
+                Enters neutral/confused territory:{' '}
+                {routeMath.borderViolations
+                  .map((fid) => catalog.factions.get(fid)?.name ?? fid)
+                  .join(', ')}{' '}
+                (-1 diplomatic penalty)
+              </div>
+            )}
+          </div>
+        )}
         {eligibleSiegeCastles.length > 0 && (
           <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
-            {eligibleSiegeCastles.map((cid) => (
-              <button
-                key={cid}
-                type="button"
-                className="btn-secondary"
-                onClick={() =>
-                  onDispatch({ type: 'declareSiege', playerId: humanPlayerId, castleId: cid }, false)
-                }
-              >
-                Declare Siege on {view.castles[cid]?.name ?? cid}
-              </button>
-            ))}
+            {eligibleSiegeCastles.map((cid) => {
+              const sMath = computeSiegeMath(view, catalog, humanPlayerId, cid);
+              return (
+                <button
+                  key={cid}
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() =>
+                    onDispatch({ type: 'declareSiege', playerId: humanPlayerId, castleId: cid }, false)
+                  }
+                >
+                  Declare Siege on {view.castles[cid]?.name ?? cid}
+                  {sMath ? ` (${sMath.besiegingCount}v${sMath.totalDefense}, +${sMath.ratioModifier})` : ''}
+                </button>
+              );
+            })}
           </div>
         )}
         <button
@@ -265,82 +359,15 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
     );
   }
 
-  const declared = view.turnState.declaredAttacks;
-  const unresolved = declared.filter((a) => !a.resolved);
-
   return (
-    <section className="command-card" data-testid="stage-combat-panel">
-      <div className="command-title">Step F — Combat</div>
-      {!view.turnState.declarationsClosed ? (
-        <>
-          <p className="muted">
-            Select adjacent units and click a red target hex to declare an attack (optional).
-          </p>
-          {declared.length > 0 && (
-            <ul className="data-list" style={{ marginBottom: '0.5rem' }}>
-              {declared.map((atk) => (
-                <li key={atk.id} className="data-row">
-                  <span>Target {formatHexLabel(atk.targetHex.col, atk.targetHex.row)}</span>
-                  <span className="num muted">{atk.attackerCounterIds.length} units</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {declared.length > 0 ? (
-            <button
-              type="button"
-              className="btn-primary"
-              data-testid="close-declarations-btn"
-              onClick={() =>
-                onDispatch({ type: 'closeAttackDeclarations', playerId: humanPlayerId }, true)
-              }
-            >
-              Close Declarations &amp; Fight ({declared.length})
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn-primary"
-              data-testid="end-turn-btn"
-              onClick={() => onDispatch({ type: 'endPlayerTurn', playerId: humanPlayerId }, false)}
-            >
-              End Player Turn
-            </button>
-          )}
-        </>
-      ) : unresolved.length > 0 ? (
-        <div className="action-stack">
-          <p className="muted">Choose battle resolution order:</p>
-          {unresolved.map((atk) => (
-            <button
-              key={atk.id}
-              type="button"
-              className="btn-primary"
-              data-testid={`resolve-battle-${atk.id}`}
-              onClick={() =>
-                onDispatch(
-                  { type: 'resolveBattle', playerId: humanPlayerId, attackId: atk.id },
-                  false,
-                )
-              }
-            >
-              Resolve Battle at {formatHexLabel(atk.targetHex.col, atk.targetHex.row)}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <>
-          <p className="muted">All declared battles resolved.</p>
-          <button
-            type="button"
-            className="btn-primary"
-            data-testid="end-turn-btn"
-            onClick={() => onDispatch({ type: 'endPlayerTurn', playerId: humanPlayerId }, false)}
-          >
-            End Player Turn
-          </button>
-        </>
-      )}
-    </section>
+    <CombatStagePanel
+      view={view}
+      catalog={catalog}
+      humanPlayerId={humanPlayerId}
+      selectedCounterIds={selectedCounterIds}
+      hoveredHexKey={hoveredHexKey}
+      attackableHexKeys={attackableHexKeys}
+      onDispatch={onDispatch}
+    />
   );
 };

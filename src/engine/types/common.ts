@@ -71,6 +71,13 @@ export function fail<T = never>(reason: string, ruleRef?: string): DomainResult<
   return ruleRef ? { ok: false, reason, ruleRef } : { ok: false, reason };
 }
 
+export interface VpAwardRecord {
+  readonly playerId: PlayerId;
+  readonly amount: number;
+  readonly cause: 'castle_plunder' | 'monarch_kill' | 'monarch_capture';
+  readonly targetId: string;
+}
+
 export interface GameLogEntry {
   readonly id: number;
   readonly round: number;
@@ -78,4 +85,5 @@ export interface GameLogEntry {
   readonly stage: TurnStage | 'setup' | 'gameover';
   readonly message: string;
   readonly ruleRef?: string;
+  readonly vpAwards?: readonly VpAwardRecord[];
 }

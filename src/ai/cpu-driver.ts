@@ -17,7 +17,7 @@ import { getHex, hasTerrain, hexDistance, isAdjacent } from '@/engine/map/hex-gr
 import { canEndMovementAtHex, findReachableHexes } from '@/engine/map/pathfinding';
 import { canCounterMoveThisTurn, violatesParanoidRestriction } from '@/engine/rules/movement';
 import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
-import { isPureWaterHex, isSeaAccessibleHex } from '@/engine/map/terrain';
+import { canUnitCrossHexsideForCombat } from '@/engine/map/terrain';
 import { PERSONALITY_IDS } from '@/engine/rules/personalities';
 
 /**
@@ -320,13 +320,9 @@ function chooseCombatDeclaration(
       if (c.ownerPlayerId !== cpuId || c.location.kind !== 'hex') continue;
       if (!isAdjacent(c.location, targetHex)) continue;
       if (!isCounterEligibleToAttack(proj, c, cpuId).ok) continue;
-      if (c.type === 'army' && isPureWaterHex(targetHexData)) continue;
-      if (
-        c.type === 'fleet' &&
-        !isSeaAccessibleHex(targetHexData, proj, cpuId) &&
-        !hasTerrain(targetHexData, 'seashore') &&
-        !hasTerrain(targetHexData, 'port')
-      ) {
+      const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+      if (!fromHexData) continue;
+      if (!canUnitCrossHexsideForCombat(catalog.map, proj, c.type, fromHexData, targetHexData, cpuId)) {
         continue;
       }
       attackers.push(c);
