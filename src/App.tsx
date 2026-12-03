@@ -27,11 +27,14 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      <a href="#game-controls" className="skip-link">
+        Skip to game controls
+      </a>
       <TurnHud
         view={session.view}
         catalog={session.catalog}
         canUndo={session.canUndo}
-        cpuThinking={session.isCpuTurn}
+        cpuThinking={session.cpuThinking}
         drawerOpen={drawerOpen}
         onToggleDrawer={() => setDrawerOpen((o) => !o)}
         onUndo={session.undo}
@@ -44,7 +47,7 @@ export const App: React.FC = () => {
         onOpenNewGame={() => setShowNewGame(true)}
       />
 
-      <main className="workspace">
+      <main className="workspace" aria-label="Game workspace">
         <HexBoard
           view={session.view}
           catalog={session.catalog}

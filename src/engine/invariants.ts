@@ -101,6 +101,14 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
       const fleet = state.counters[counter.location.fleetId];
       if (!fleet || fleet.type !== 'fleet') {
         errors.push(`Counter ${counter.id} aboard invalid fleet ${counter.location.fleetId}.`);
+      } else if (fleet.location.kind !== 'hex') {
+        errors.push(
+          `Counter ${counter.id} aboard non-deployed fleet ${counter.location.fleetId} (${fleet.location.kind}).`,
+        );
+      } else if (fleet.ownerPlayerId !== counter.ownerPlayerId) {
+        errors.push(
+          `Counter ${counter.id} (owner ${String(counter.ownerPlayerId)}) aboard fleet ${counter.location.fleetId} owned by ${String(fleet.ownerPlayerId)}.`,
+        );
       }
     } else if (counter.location.kind === 'castaway') {
       if (counter.type !== 'monarch') {
