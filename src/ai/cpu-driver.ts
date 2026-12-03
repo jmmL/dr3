@@ -13,7 +13,7 @@ import type {
 import { hexKey } from '@/engine/types';
 import { getLegalActions } from '@/engine/legal';
 import { getPlayerView } from '@/engine/view';
-import { getHex, hasTerrain, hexDistance, isAdjacent } from '@/engine/map/hex-grid';
+import { getHex, getNeighborCoords, hasTerrain, hexDistance } from '@/engine/map/hex-grid';
 import { canEndMovementAtHex, findReachableHexes } from '@/engine/map/pathfinding';
 import { canCounterMoveThisTurn, violatesParanoidRestriction } from '@/engine/rules/movement';
 import {
@@ -29,6 +29,20 @@ import {
 } from '@/engine/map/terrain';
 import { PERSONALITY_IDS } from '@/engine/rules/personalities';
 import { evaluateSiegeRequirements } from '@/engine/rules/siege';
+import {
+  buildCastleSiegePlan,
+  evaluateMonarchThreat,
+  scoreMultiHexAttack,
+} from './cpu-tactics';
+
+function minHexDistance(from: HexCoord, targets: readonly HexCoord[]): number {
+  let best = Infinity;
+  for (let i = 0; i < targets.length; i += 1) {
+    const d = hexDistance(from, targets[i]!);
+    if (d < best) best = d;
+  }
+  return best;
+}
 
 /**
  * Reconstructs a read-only GameState projection containing ONLY public + viewer-owned fields
@@ -179,6 +193,81 @@ function chooseMovementAction(
   const cpuId = view.viewerPlayerId;
   const proj = publicProjectionFromView(view);
 
+  // Epic 5: Check home-monarch protection first (Rule 26 / 28.2)
+  const monarchThreat = evaluateMonarchThreat(view, catalog, cpuId);
+  if (monarchThreat?.exposed) {
+    if (monarchThreat.canEnterCastleHere) {
+      return {
+        type: 'toggleCastlePosition',
+        playerId: cpuId,
+        counterIds: [monarchThreat.monarch.id],
+        insideCastle: true,
+      };
+    }
+    if (!monarchThreat.monarch.hasMoved && canCounterMoveThisTurn(proj, monarchThreat.monarch, cpuId).ok) {
+      const mCol = monarchThreat.monarchCoord.col;
+      const mRow = monarchThreat.monarchCoord.row;
+      const coLocatedStack = Object.values(view.counters).filter(
+        (c) =>
+          c.ownerPlayerId === cpuId &&
+          !c.hasMoved &&
+          c.location.kind === 'hex' &&
+          c.location.col === mCol &&
+          c.location.row === mRow &&
+          c.type !== 'fleet' &&
+          c.type !== 'ambassador' &&
+          (c.isMercenary || c.factionId === monarchThreat.monarch.factionId) &&
+          canCounterMoveThisTurn(proj, c, cpuId, { withMonarchId: monarchThreat.monarch.id }).ok,
+      );
+      const escapeGroup = coLocatedStack.length > 0 ? coLocatedStack : [monarchThreat.monarch];
+      const reachable = findReachableHexes(proj, catalog, cpuId, escapeGroup);
+      let bestEscape: { to: HexCoord; score: number; enterCastle: boolean } | null = null;
+      const curCastleDist = monarchThreat.nearestFriendlyCastleCoord
+        ? hexDistance(monarchThreat.monarchCoord, monarchThreat.nearestFriendlyCastleCoord)
+        : 0;
+      const curThreatDist =
+        monarchThreat.threatHexes.length > 0
+          ? minHexDistance(monarchThreat.monarchCoord, monarchThreat.threatHexes)
+          : 0;
+
+      for (const dest of reachable.values()) {
+        if (violatesParanoidRestriction(proj, catalog, escapeGroup, dest)) continue;
+        const destCoord = { col: dest.col, row: dest.row };
+        const newThreatDist =
+          monarchThreat.threatHexes.length > 0
+            ? minHexDistance(destCoord, monarchThreat.threatHexes)
+            : 3;
+        const newCastleDist = monarchThreat.nearestFriendlyCastleCoord
+          ? hexDistance(destCoord, monarchThreat.nearestFriendlyCastleCoord)
+          : 0;
+        const destHex = getHex(catalog.map, dest.col, dest.row);
+        const destCastle = destHex?.cityId ? view.castles[destHex.cityId] : undefined;
+        const safeFriendlyCastle = Boolean(
+          destCastle &&
+            !destCastle.plundered &&
+            destCastle.controlledByPlayerId === cpuId &&
+            !view.activeSieges[destCastle.id],
+        );
+        const score =
+          (newThreatDist - curThreatDist) * 10 +
+          (monarchThreat.nearestFriendlyCastleCoord ? (curCastleDist - newCastleDist) * 8 : 0) +
+          (safeFriendlyCastle ? 24 : 0);
+        if (score > 0 && (!bestEscape || score > bestEscape.score)) {
+          bestEscape = { to: destCoord, score, enterCastle: safeFriendlyCastle };
+        }
+      }
+      if (bestEscape) {
+        return {
+          type: 'moveCounters',
+          playerId: cpuId,
+          counterIds: escapeGroup.map((c) => c.id),
+          to: bestEscape.to,
+          enterCastle: bestEscape.enterCastle,
+        };
+      }
+    }
+  }
+
   // Identify primary strategic targets: enemy combat units outside castles, then enemy castles
   const enemyTargets: HexCoord[] = [];
   for (const c of Object.values(view.counters)) {
@@ -199,6 +288,8 @@ function chooseMovementAction(
   }
   if (enemyTargets.length === 0) return null;
 
+  const siegePlan = buildCastleSiegePlan(view, proj, catalog, cpuId);
+
   // Group unmoved, movable CPU counters by hex & type (land vs fleet)
   const stacksByKey = new Map<string, Counter[]>();
   for (const c of Object.values(view.counters)) {
@@ -211,8 +302,16 @@ function chooseMovementAction(
     stacksByKey.set(stackKey, list);
   }
 
-  let bestMove: { counterIds: CounterId[]; to: HexCoord; score: number } | null = null;
+  interface CandidateMoveStack {
+    readonly movingGroup: Counter[];
+    readonly origin: { readonly col: number; readonly row: number };
+    readonly startKingdom: string | null;
+    readonly inGraceKingdom: boolean;
+    readonly isFleetStack: boolean;
+    readonly currentMinDist: number;
+  }
 
+  const candidateStacks: CandidateMoveStack[] = [];
   for (const stack of stacksByKey.values()) {
     const origin = stack[0]!.location;
     if (origin.kind !== 'hex') continue;
@@ -226,31 +325,71 @@ function chooseMovementAction(
       (c) => c.isMercenary || !firstNonMerc || c.factionId === firstNonMerc.factionId,
     );
 
-    const reachable = findReachableHexes(proj, catalog, cpuId, movingGroup);
-    if (reachable.size === 0) continue;
-
-    const currentMinDist = Math.min(
-      ...enemyTargets.map((t) => hexDistance({ col: origin.col, row: origin.row }, t)),
-    );
+    const originKey = hexKey(origin.col, origin.row);
     const startKingdom = getHex(catalog.map, origin.col, origin.row)?.kingdom ?? null;
     const inGraceKingdom = Boolean(
       startKingdom &&
         view.factions[startKingdom as FactionId]?.deactivationGracePlayerIds?.includes(cpuId),
     );
+    const isFleetStack = movingGroup.every((c) => c.type === 'fleet');
+    const holdingSiegeRing =
+      !inGraceKingdom &&
+      (isFleetStack
+        ? siegePlan.portFleetHexKeys.has(originKey) || siegePlan.ringHoldHexKeys.has(originKey)
+        : siegePlan.ringHoldHexKeys.has(originKey));
+    if (holdingSiegeRing) continue;
 
+    const currentMinDist = minHexDistance({ col: origin.col, row: origin.row }, enemyTargets);
+    candidateStacks.push({
+      movingGroup,
+      origin: { col: origin.col, row: origin.row },
+      startKingdom,
+      inGraceKingdom,
+      isFleetStack,
+      currentMinDist,
+    });
+  }
+
+  const prioritizePortFleets = siegePlan.portFleetHexKeys.size > 0;
+  candidateStacks.sort((a, b) => {
+    if (a.inGraceKingdom !== b.inGraceKingdom) return a.inGraceKingdom ? -1 : 1;
+    const aFleetPort = a.isFleetStack && prioritizePortFleets;
+    const bFleetPort = b.isFleetStack && prioritizePortFleets;
+    if (aFleetPort !== bFleetPort) return aFleetPort ? -1 : 1;
+    if (a.movingGroup.length !== b.movingGroup.length) {
+      return b.movingGroup.length - a.movingGroup.length;
+    }
+    return a.currentMinDist - b.currentMinDist;
+  });
+
+  for (const cand of candidateStacks) {
+    const { movingGroup, startKingdom, inGraceKingdom, isFleetStack, currentMinDist } = cand;
+    const reachable = findReachableHexes(proj, catalog, cpuId, movingGroup);
+    if (reachable.size === 0) continue;
+
+    let bestForStack: { to: HexCoord; score: number; enterCastle: boolean } | null = null;
     for (const dest of reachable.values()) {
       const destHex = getHex(catalog.map, dest.col, dest.row);
       if (!destHex) continue;
       if (violatesParanoidRestriction(proj, catalog, movingGroup, dest)) continue;
 
-      const newMinDist = Math.min(
-        ...enemyTargets.map((t) => hexDistance({ col: dest.col, row: dest.row }, t)),
-      );
+      const destKey = hexKey(dest.col, dest.row);
+      const newMinDist = minHexDistance({ col: dest.col, row: dest.row }, enemyTargets);
       const progress = currentMinDist - newMinDist;
       const evacuatesGrace = inGraceKingdom && destHex.kingdom !== startKingdom;
-      if (progress <= 0 && !evacuatesGrace) continue;
 
-      let score = progress * 10 + movingGroup.length * 1.5 + (evacuatesGrace ? 18 : 0);
+      let siegeBonus = 0;
+      if (isFleetStack) {
+        if (siegePlan.portFleetHexKeys.has(destKey)) siegeBonus += 28;
+        else if (siegePlan.uncoveredRingHexKeys.has(destKey)) siegeBonus += 14;
+      } else {
+        if (siegePlan.uncoveredRingHexKeys.has(destKey)) siegeBonus += 22;
+        else if (siegePlan.reinforceRingHexKeys.has(destKey)) siegeBonus += 14;
+      }
+
+      if (progress <= 0 && !evacuatesGrace && siegeBonus === 0) continue;
+
+      let score = progress * 10 + movingGroup.length * 1.5 + (evacuatesGrace ? 18 : 0) + siegeBonus;
 
       // Strongly avoid stepping into neutral kingdom territory (saves -1 diplomatic penalty!)
       let violatesNeutral = false;
@@ -272,30 +411,46 @@ function chooseMovementAction(
         score += 2;
       }
 
-      // Keep monarch cautious when very close to enemy stacks
-      const hasMonarch = movingGroup.some((c) => c.type === 'monarch');
-      if (hasMonarch && newMinDist <= 1 && movingGroup.length <= 2) {
+      const destCastle = destHex.cityId ? view.castles[destHex.cityId] : undefined;
+      const safeFriendlyCastle = Boolean(
+        destCastle &&
+          !destCastle.plundered &&
+          destCastle.controlledByPlayerId === cpuId &&
+          !view.activeSieges[destCastle.id],
+      );
+
+      // Protect monarch from moving close to enemy combat stacks unless entering a safe castle
+      const hasHomeMonarch = movingGroup.some(
+        (c) => c.type === 'monarch' && c.factionId === view.players[cpuId]?.homeFactionId,
+      );
+      const hasAnyMonarch = movingGroup.some((c) => c.type === 'monarch');
+      if (hasHomeMonarch && newMinDist <= 1 && !safeFriendlyCastle && movingGroup.length <= 3) {
+        score -= 25;
+      } else if (hasAnyMonarch && newMinDist <= 1 && !safeFriendlyCastle && movingGroup.length <= 2) {
         score -= 15;
       }
 
-      if (score > 0 && (!bestMove || score > bestMove.score)) {
-        bestMove = {
-          counterIds: movingGroup.map((c) => c.id),
+      if (score > 0 && (!bestForStack || score > bestForStack.score)) {
+        bestForStack = {
           to: { col: dest.col, row: dest.row },
           score,
+          enterCastle: safeFriendlyCastle,
         };
       }
     }
+
+    if (bestForStack) {
+      return {
+        type: 'moveCounters',
+        playerId: cpuId,
+        counterIds: movingGroup.map((c) => c.id),
+        to: bestForStack.to,
+        enterCastle: bestForStack.enterCastle,
+      };
+    }
   }
 
-  if (!bestMove) return null;
-  return {
-    type: 'moveCounters',
-    playerId: cpuId,
-    counterIds: bestMove.counterIds,
-    to: bestMove.to,
-    enterCastle: false,
-  };
+  return null;
 }
 
 function chooseSeaTransportAction(
@@ -311,8 +466,13 @@ function chooseSeaTransportAction(
   if (myFleets.length === 0) return null;
 
   const cargoByFleet = new Map<CounterId, Counter[]>();
+  const fleetsWithAnyArmy = new Set<CounterId>();
   for (const c of Object.values(view.counters)) {
-    if (c.ownerPlayerId === cpuId && c.location.kind === 'aboardFleet') {
+    if (c.location.kind !== 'aboardFleet') continue;
+    if (c.type === 'army') {
+      fleetsWithAnyArmy.add(c.location.fleetId);
+    }
+    if (c.ownerPlayerId === cpuId) {
       const list = cargoByFleet.get(c.location.fleetId) ?? [];
       list.push(c);
       cargoByFleet.set(c.location.fleetId, list);
@@ -385,7 +545,7 @@ function chooseSeaTransportAction(
       isPortHex(fHex) || (hasTerrain(fHex, 'seashore') && !hasTerrain(fHex, 'mountain'));
     if (!validDebarkTerrain) continue;
 
-    const minDist = Math.min(...enemyTargets.map((t) => hexDistance({ col: fCol, row: fRow }, t)));
+    const minDist = minHexDistance({ col: fCol, row: fRow }, enemyTargets);
     const castleHere = fHex.cityId ? view.castles[fHex.cityId] : undefined;
     const isEnemyOrNeutralSite = !castleHere || castleHere.controlledByPlayerId !== cpuId;
     for (const unit of cargo) {
@@ -411,12 +571,12 @@ function chooseSeaTransportAction(
     if (!canCounterMoveThisTurn(proj, fleet, cpuId).ok) continue;
 
     const origin = { col: fleet.location.col, row: fleet.location.row };
-    const startMin = Math.min(...enemyTargets.map((t) => hexDistance(origin, t)));
+    const startMin = minHexDistance(origin, enemyTargets);
     const reachable = findReachableHexes(proj, catalog, cpuId, [fleet]);
     let bestSail: { col: number; row: number; score: number } | null = null;
     for (const dest of reachable.values()) {
       if (violatesParanoidRestriction(proj, catalog, [fleet], dest)) continue;
-      const dist = Math.min(...enemyTargets.map((t) => hexDistance({ col: dest.col, row: dest.row }, t)));
+      const dist = minHexDistance({ col: dest.col, row: dest.row }, enemyTargets);
       if (dist >= startMin) continue;
       const dHex = getHex(catalog.map, dest.col, dest.row);
       const debarkBonus =
@@ -444,8 +604,7 @@ function chooseSeaTransportAction(
   for (const fleet of myFleets) {
     if (fleet.location.kind !== 'hex' || fleet.hasMoved) continue;
     if (!canCounterMoveThisTurn(proj, fleet, cpuId).ok) continue;
-    const cargo = cargoByFleet.get(fleet.id) ?? [];
-    if (cargo.some((c) => c.type === 'army')) continue;
+    if (fleetsWithAnyArmy.has(fleet.id)) continue;
     const { col: fCol, row: fRow } = fleet.location;
     const castleHere = getHex(catalog.map, fCol, fRow)?.cityId
       ? view.castles[getHex(catalog.map, fCol, fRow)!.cityId!]
@@ -465,11 +624,11 @@ function chooseSeaTransportAction(
     );
     if (!candidateArmy) continue;
 
-    const originDist = Math.min(...enemyTargets.map((t) => hexDistance({ col: fCol, row: fRow }, t)));
-    if (originDist <= 1) continue;
+    const originDist = minHexDistance({ col: fCol, row: fRow }, enemyTargets);
+    if (originDist <= 2) continue;
     const fleetReach = findReachableHexes(proj, catalog, cpuId, [fleet]);
     const fleetGetsCloser = Array.from(fleetReach.values()).some(
-      (d) => Math.min(...enemyTargets.map((t) => hexDistance({ col: d.col, row: d.row }, t))) < originDist,
+      (d) => minHexDistance({ col: d.col, row: d.row }, enemyTargets) < originDist,
     );
     if (fleetGetsCloser) {
       return {
@@ -492,27 +651,50 @@ function chooseCombatDeclaration(
   if (view.turnState.declarationsClosed) return null;
   const proj = publicProjectionFromView(view);
 
-  // Find candidate enemy hexes containing outside enemy combat units not yet attacked this turn
+  // Find candidate enemy hexes containing outside enemy combat units not yet attacked this turn,
+  // and pre-index eligible CPU attackers by hex once so adjacent lookup is O(6) per target.
   const enemyHexCoords = new Map<string, HexCoord>();
+  const eligibleAttackersByHex = new Map<string, Counter[]>();
   for (const c of Object.values(view.counters)) {
-    if (
-      c.location.kind === 'hex' &&
-      !c.location.insideCastle &&
-      c.ownerPlayerId !== null &&
-      c.ownerPlayerId !== cpuId &&
-      (c.type === 'army' || c.type === 'fleet')
-    ) {
+    if (c.location.kind !== 'hex' || c.ownerPlayerId === null) continue;
+    if (c.ownerPlayerId === cpuId) {
+      if (isCounterEligibleToAttack(proj, c, cpuId).ok) {
+        const k = hexKey(c.location.col, c.location.row);
+        const list = eligibleAttackersByHex.get(k) ?? [];
+        list.push(c);
+        eligibleAttackersByHex.set(k, list);
+      }
+      continue;
+    }
+    if (!c.location.insideCastle && (c.type === 'army' || c.type === 'fleet')) {
       const k = hexKey(c.location.col, c.location.row);
       if (!view.turnState.attackedHexKeys.includes(k)) {
         enemyHexCoords.set(k, { col: c.location.col, row: c.location.row });
       }
     }
   }
+  if (enemyHexCoords.size === 0 || eligibleAttackersByHex.size === 0) return null;
+
+  const gatherAdjacentAttackers = (targetHex: HexCoord, targetHexData: NonNullable<ReturnType<typeof getHex>>): Counter[] => {
+    const attackers: Counter[] = [];
+    for (const nb of getNeighborCoords(catalog.map, targetHex.col, targetHex.row)) {
+      const local = eligibleAttackersByHex.get(hexKey(nb.col, nb.row));
+      if (!local || local.length === 0) continue;
+      const fromHexData = getHex(catalog.map, nb.col, nb.row);
+      if (!fromHexData) continue;
+      for (const c of local) {
+        if (canUnitCrossHexsideForCombat(catalog.map, proj, c.type, fromHexData, targetHexData, cpuId)) {
+          attackers.push(c);
+        }
+      }
+    }
+    return attackers;
+  };
 
   // Rule 25.12.1: If any combat unit in a hex already attacks, assign any remaining eligible units in that hex
   const mandatoryUnassigned = findUnassignedMandatoryAttackers(proj, catalog, cpuId);
   if (mandatoryUnassigned.length > 0) {
-    let mandatoryDecl: { attackerCounterIds: CounterId[]; targetHex: HexCoord; advantage: number } | null =
+    let mandatoryDecl: { attackerCounterIds: readonly CounterId[]; targetHex: HexCoord; score: number } | null =
       null;
     for (const targetHex of enemyHexCoords.values()) {
       const targetHexData = getHex(catalog.map, targetHex.col, targetHex.row);
@@ -520,32 +702,23 @@ function chooseCombatDeclaration(
       const defenders = getOutsideEnemyCombatUnits(proj, cpuId, targetHex);
       if (defenders.length === 0) continue;
 
-      const attackers: Counter[] = [];
-      for (const c of Object.values(view.counters)) {
-        if (c.ownerPlayerId !== cpuId || c.location.kind !== 'hex') continue;
-        if (!isAdjacent(c.location, targetHex)) continue;
-        if (!isCounterEligibleToAttack(proj, c, cpuId).ok) continue;
-        const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
-        if (!fromHexData) continue;
-        if (!canUnitCrossHexsideForCombat(catalog.map, proj, c.type, fromHexData, targetHexData, cpuId)) {
-          continue;
-        }
-        attackers.push(c);
-      }
+      const attackers = gatherAdjacentAttackers(targetHex, targetHexData);
 
       const coversMandatory = attackers.some((a) => mandatoryUnassigned.some((m) => m.id === a.id));
       const combatAttackers = attackers.filter((c) => c.type === 'army' || c.type === 'fleet');
       if (!coversMandatory || combatAttackers.length === 0) continue;
 
-      const effDef =
-        defenders.length * (hasTerrain(targetHexData, 'mountain_pass') ? 2 : 1) +
-        (hasTerrain(targetHexData, 'mountain') ? 1 : 0);
-      const advantage = combatAttackers.length - effDef;
-      if (!mandatoryDecl || advantage > mandatoryDecl.advantage) {
+      const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, targetHex, attackers, true);
+      const fallbackScore =
+        scored?.score ??
+        combatAttackers.length -
+          defenders.length * (hasTerrain(targetHexData, 'mountain_pass') ? 2 : 1) -
+          (hasTerrain(targetHexData, 'mountain') ? 1 : 0);
+      if (!mandatoryDecl || fallbackScore > mandatoryDecl.score) {
         mandatoryDecl = {
-          attackerCounterIds: attackers.map((c) => c.id),
+          attackerCounterIds: scored?.attackerIds ?? attackers.map((c) => c.id),
           targetHex,
-          advantage,
+          score: fallbackScore,
         };
       }
     }
@@ -560,7 +733,7 @@ function chooseCombatDeclaration(
     }
   }
 
-  let bestDecl: { attackerCounterIds: CounterId[]; targetHex: HexCoord; advantage: number } | null =
+  let bestDecl: { attackerCounterIds: readonly CounterId[]; targetHex: HexCoord; score: number } | null =
     null;
 
   for (const targetHex of enemyHexCoords.values()) {
@@ -570,34 +743,14 @@ function chooseCombatDeclaration(
     const defenders = getOutsideEnemyCombatUnits(proj, cpuId, targetHex);
     if (defenders.length === 0) continue;
 
-    // Collect all adjacent eligible CPU counters that can legally attack this target hex
-    const attackers: Counter[] = [];
-    for (const c of Object.values(view.counters)) {
-      if (c.ownerPlayerId !== cpuId || c.location.kind !== 'hex') continue;
-      if (!isAdjacent(c.location, targetHex)) continue;
-      if (!isCounterEligibleToAttack(proj, c, cpuId).ok) continue;
-      const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
-      if (!fromHexData) continue;
-      if (!canUnitCrossHexsideForCombat(catalog.map, proj, c.type, fromHexData, targetHexData, cpuId)) {
-        continue;
-      }
-      attackers.push(c);
-    }
+    const attackers = gatherAdjacentAttackers(targetHex, targetHexData);
 
-    const combatAttackers = attackers.filter((c) => c.type === 'army' || c.type === 'fleet');
-    if (combatAttackers.length === 0) continue;
-
-    const effDef =
-      defenders.length * (hasTerrain(targetHexData, 'mountain_pass') ? 2 : 1) +
-      (hasTerrain(targetHexData, 'mountain') ? 1 : 0);
-    const advantage = combatAttackers.length - effDef;
-
-    // Attack only when odds are at least even (avoid suicidal attacks)
-    if (advantage >= 0 && (!bestDecl || advantage > bestDecl.advantage)) {
+    const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, targetHex, attackers, false);
+    if (scored && (!bestDecl || scored.score > bestDecl.score)) {
       bestDecl = {
-        attackerCounterIds: attackers.map((c) => c.id),
+        attackerCounterIds: scored.attackerIds,
         targetHex,
-        advantage,
+        score: scored.score,
       };
     }
   }
@@ -671,12 +824,21 @@ export function chooseCpuAction(
           const c = view.counters[id];
           return c && (c.type === 'army' || c.type === 'fleet');
         }).length;
+        const hasHomeMonarch = pending.defenderCounterIds.some((id) => {
+          const c = view.counters[id];
+          return c?.type === 'monarch' && c.factionId === view.players[view.viewerPlayerId]?.homeFactionId;
+        });
         const hasMonarch = pending.defenderCounterIds.some(
           (id) => view.counters[id]?.type === 'monarch',
         );
 
         // Retreat if outnumbered or monarch is exposed to equal/larger force
-        if ((attCount > defCount || (hasMonarch && attCount >= defCount)) && pending.legalDestinations.length > 0) {
+        if (
+          (attCount > defCount ||
+            (hasHomeMonarch && attCount >= Math.max(1, defCount - 1)) ||
+            (hasMonarch && attCount >= defCount)) &&
+          pending.legalDestinations.length > 0
+        ) {
           const ownCastleDest = pending.legalDestinations.find(
             (d) => d.col === pending.targetHex.col && d.row === pending.targetHex.row,
           );

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import type {
   CounterId,
   GameAction,
@@ -10,9 +10,11 @@ import type {
 import type { ReachableDestination } from '@/engine/map/pathfinding';
 import { StageActionPanel } from './StageActionPanel';
 import { HexInspectorSection } from './HexInspectorSection';
+import { FactionBadge } from './FactionBadge';
 import { ScrollIcon } from './Icons';
 
 type DrawerTab = 'inspect' | 'realms' | 'chronicle';
+const DRAWER_TABS: readonly DrawerTab[] = ['inspect', 'realms', 'chronicle'];
 type LogFilter = 'all' | 'events' | 'diplomacy' | 'combat';
 
 interface SidebarProps {
@@ -58,6 +60,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<DrawerTab>('inspect');
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  const tabRefs = useRef<Partial<Record<DrawerTab, HTMLButtonElement | null>>>({});
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: DrawerTab) => {
+    const idx = DRAWER_TABS.indexOf(current);
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % DRAWER_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + DRAWER_TABS.length) % DRAWER_TABS.length;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = DRAWER_TABS.length - 1;
+    if (nextIdx !== -1) {
+      event.preventDefault();
+      const targetTab = DRAWER_TABS[nextIdx]!;
+      setActiveTab(targetTab);
+      tabRefs.current[targetTab]?.focus();
+    }
+  };
 
   const humanPlayer = view.players[humanPlayerId]!;
   const myHand = humanPlayer.hand ?? [];
@@ -74,9 +92,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="drawer" aria-label="Game Inspector and Log" data-testid="side-drawer">
-      <div className="drawer-pinned">
+      <div className="drawer-pinned" id="game-controls" tabIndex={-1}>
         {statusMessage && (
-          <div className="status-banner" role="status" data-testid="status-banner">
+          <div className="status-banner" role="status" aria-live="polite" data-testid="status-banner">
             {statusMessage}
           </div>
         )}
@@ -109,7 +127,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <li key={entry.playerId} className="data-row">
                     <span>
                       <strong>#{entry.rank}</strong>{' '}
-                      <span className="faction-swatch" style={{ backgroundColor: f.color }} />{' '}
+                      <FactionBadge factionId={entry.factionId} catalog={catalog} compact />{' '}
                       {p.name} ({f.name})
                     </span>
                     <span className="num">{entry.victoryPoints} VP</span>
@@ -123,38 +141,64 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <div className="drawer-tabs" role="tablist" aria-label="Sidebar sections">
         <button
+          ref={(el) => {
+            tabRefs.current.inspect = el;
+          }}
+          id="tab-inspect"
           type="button"
           role="tab"
           aria-selected={activeTab === 'inspect'}
+          aria-controls="tabpanel-inspect"
+          tabIndex={activeTab === 'inspect' ? 0 : -1}
           className={`tab-btn ${activeTab === 'inspect' ? 'tab-btn--active' : ''}`}
           data-testid="tab-inspect"
           onClick={() => setActiveTab('inspect')}
+          onKeyDown={(e) => handleTabKeyDown(e, 'inspect')}
         >
           Inspect
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current.realms = el;
+          }}
+          id="tab-realms"
           type="button"
           role="tab"
           aria-selected={activeTab === 'realms'}
+          aria-controls="tabpanel-realms"
+          tabIndex={activeTab === 'realms' ? 0 : -1}
           className={`tab-btn ${activeTab === 'realms' ? 'tab-btn--active' : ''}`}
           data-testid="tab-realms"
           onClick={() => setActiveTab('realms')}
+          onKeyDown={(e) => handleTabKeyDown(e, 'realms')}
         >
           Realms
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current.chronicle = el;
+          }}
+          id="tab-chronicle"
           type="button"
           role="tab"
           aria-selected={activeTab === 'chronicle'}
+          aria-controls="tabpanel-chronicle"
+          tabIndex={activeTab === 'chronicle' ? 0 : -1}
           className={`tab-btn ${activeTab === 'chronicle' ? 'tab-btn--active' : ''}`}
           data-testid="tab-chronicle"
           onClick={() => setActiveTab('chronicle')}
+          onKeyDown={(e) => handleTabKeyDown(e, 'chronicle')}
         >
           Chronicle ({view.log.length})
         </button>
       </div>
 
-      <div className="drawer-body">
+      <div
+        className="drawer-body"
+        role="tabpanel"
+        id={`tabpanel-${activeTab}`}
+        aria-labelledby={`tab-${activeTab}`}
+      >
         {activeTab === 'inspect' && (
           <>
             <HexInspectorSection
@@ -206,10 +250,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </span>
               </div>
               <ul className="data-list">
-                {view.roundOrder.map((pid, idx) => {
+                {[
+                  ...view.roundOrder,
+                  ...view.playerIds.filter((pid) => !view.roundOrder.includes(pid)),
+                ].map((pid) => {
                   const p = view.players[pid]!;
                   const f = catalog.factions.get(p.homeFactionId)!;
                   const isActive = view.activePlayerId === pid;
+                  const orderIdx = view.roundOrder.indexOf(pid);
                   return (
                     <li
                       key={pid}
@@ -217,13 +265,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       data-testid={`player-row-${pid}`}
                     >
                       <span className="check-row">
-                        <span className="order-num num">{idx + 1}</span>
-                        <span className="faction-swatch" style={{ backgroundColor: f.color }} />
+                        <span className="order-num num">{orderIdx >= 0 ? orderIdx + 1 : '—'}</span>
+                        <FactionBadge factionId={p.homeFactionId} catalog={catalog} compact />
                         <span>
                           {p.name} <span className="muted">({f.name})</span>
                         </span>
                       </span>
                       <span className="num muted">
+                        {p.eliminated ? 'Elim · ' : ''}
                         {p.victoryPoints} VP · {p.handCount}c
                       </span>
                     </li>
@@ -250,7 +299,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   return (
                     <li key={f.id} className="data-row">
                       <span className="check-row">
-                        <span className="faction-swatch" style={{ backgroundColor: def.color }} />
+                        <FactionBadge factionId={f.id} catalog={catalog} compact />
                         <span>{def.name}</span>
                       </span>
                       <span className="muted">
@@ -279,7 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ))}
             </div>
             <ol className="log-list" data-testid="game-log">
-              {filteredLog.slice(0, 60).map((entry) => (
+              {filteredLog.slice(0, 120).map((entry) => (
                 <li key={entry.id} className="log-entry">
                   <span className="log-round num">R{entry.round}</span>
                   <span>{entry.message}</span>

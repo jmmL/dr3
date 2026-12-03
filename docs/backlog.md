@@ -93,11 +93,11 @@ Living backlog for the pure-TypeScript implementation of **Divine Right (3rd Edi
 
 ## Epic 5 — CPU Strength & Release Polish
 
-- [ ] **Strategic CPU Upgrades**
+- [x] **Strategic CPU Upgrades**
   - Deliberate castle-surrounding logic to assemble legal 3-requirement sieges (including port fleets).
   - Multi-hex combined attack planning and monarch-protection evaluation.
   - Offload CPU evaluation to a Web Worker with thinking indicator and cancellation on load/new-game.
-- [ ] **Accessibility & Release Gate**
+- [x] **Accessibility & Release Gate**
   - Full keyboard navigation, ARIA labels, and colorblind-safe faction/unit badges.
   - Cross-browser verification (Chromium, WebKit/iOS Safari, Firefox) and CI-gated GitHub Pages deployment.
 

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
-import type { Counter, FactionId, PlayerView, ReferenceCatalog } from '@/engine/types';
+import type { Counter, PlayerView, ReferenceCatalog } from '@/engine/types';
 import { MINARIA_MAP_CALIBRATION, mapHexCenter } from '@/ui/map-calibration';
+import { getFactionBadgeMeta, isLightHexColor } from '@/ui/faction-badges';
 
 interface CounterChitLayerProps {
   readonly stacksByHex: ReadonlyMap<string, readonly Counter[]>;
@@ -9,22 +10,9 @@ interface CounterChitLayerProps {
   readonly selectedKey: string | null;
 }
 
-function getStackFactionColor(
-  counters: readonly Counter[],
-  catalog: ReferenceCatalog,
-): string {
+function getStackBadgeMeta(counters: readonly Counter[], catalog: ReferenceCatalog) {
   const first = counters[0];
-  if (!first || first.factionId === 'mercenary') return '#c8a24b';
-  return catalog.factions.get(first.factionId as FactionId)?.color ?? '#94a3b8';
-}
-
-function isLightHexColor(hex: string): boolean {
-  const clean = hex.replace('#', '');
-  if (clean.length !== 6) return false;
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  return 0.299 * r + 0.587 * g + 0.114 * b > 148;
+  return getFactionBadgeMeta(first ? first.factionId : 'mercenary', catalog);
 }
 
 function renderChitSymbol(counters: readonly Counter[], inkColor: string) {
@@ -151,7 +139,8 @@ export const CounterChitLayer: React.FC<CounterChitLayerProps> = ({
         const isFriendlyAlly =
           isFriendly && !isMercenaryStack && viewerHomeFactionId !== null && first.factionId !== viewerHomeFactionId;
         const isHexSelected = key === selectedKey;
-        const fill = getStackFactionColor(counters, catalog);
+        const badgeMeta = getStackBadgeMeta(counters, catalog);
+        const fill = badgeMeta.color;
         const ink = isLightHexColor(fill) ? '#111214' : '#f8f9fa';
         const hasStackDepth = counters.length > 1;
         const combatCount = counters.filter((c) => c.type === 'army' || c.type === 'fleet').length;
@@ -159,14 +148,20 @@ export const CounterChitLayer: React.FC<CounterChitLayerProps> = ({
           (sum, c) => sum + (c.type === 'fleet' ? (cargoCountByFleetId.get(c.id) ?? 0) : 0),
           0,
         );
+        const ownershipKind = isFriendly ? (isFriendlyAlly ? 'ally' : 'own') : 'enemy';
 
         return (
           <g
             key={key}
             className={`counter-stack ${isFriendly ? 'counter-stack--friendly' : 'counter-stack--enemy'}`}
             data-testid={`stack-${key}`}
+            data-ownership={ownershipKind}
+            data-faction-code={badgeMeta.code}
             transform={`translate(${center.x}, ${center.y})`}
           >
+            <title>
+              {badgeMeta.name} ({badgeMeta.code}) · {counters.length} counter(s) · {ownershipKind}
+            </title>
             <rect x={-13} y={-13} width={30} height={30} rx={2} fill="rgba(0,0,0,0.48)" />
             {hasStackDepth && (
               <rect
@@ -237,6 +232,29 @@ export const CounterChitLayer: React.FC<CounterChitLayerProps> = ({
                 strokeWidth={0.9}
               />
             )}
+            {ownershipKind === 'enemy' && (
+              <path
+                d="M14,-16 L14,-8 L6,-16 Z"
+                fill="#dc2626"
+                stroke="#111214"
+                strokeWidth={0.8}
+              />
+            )}
+            <g transform="translate(-8, -16)">
+              <rect
+                x={-8.5}
+                y={-5}
+                width={17}
+                height={10}
+                rx={2}
+                fill="#111214"
+                stroke={isFriendly ? '#e5e7eb' : '#f87171'}
+                strokeWidth={0.8}
+              />
+              <text x={0} y={2.4} textAnchor="middle" fontSize={6.8} fontWeight={700} fill="#f8f9fa">
+                {badgeMeta.code}
+              </text>
+            </g>
             {embarkedCargo > 0 && (
               <g transform="translate(-12, 11)" data-testid={`cargo-badge-${key}`}>
                 <rect

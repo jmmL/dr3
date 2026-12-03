@@ -5,6 +5,7 @@ import type {
   FactionId,
   GameOverSummary,
   GameState,
+  HexCoord,
   PendingDecision,
   PlayerId,
   ReferenceCatalog,
@@ -13,6 +14,13 @@ import type {
 } from '@/engine/types';
 import { MAX_ROUNDS, TURN_STAGES, createFreshTurnStepState, fail, ok } from '@/engine/types';
 import { nextInt, shuffle } from '@/engine/rng';
+import { getHex } from '@/engine/map/hex-grid';
+import { canEndMovementAtHex } from '@/engine/map/pathfinding';
+import {
+  ISLE_OF_FRIGHT_COORD,
+  isIntactNonFriendlyCastle,
+  isLandPassableHex,
+} from '@/engine/map/terrain';
 import {
   activateFactionForPlayer,
   deployIncompetentReserveRegulars,
@@ -98,12 +106,78 @@ function resetPlayerCountersForTurn(
 }
 
 /**
+ * Evacuates a passenger stranded aboard a switched, withdrawn, or missing fleet
+ * onto a legal landing hex, Isle of Fright (for monarchs), or reserve.
+ */
+export function evacuateOrphanedPassenger(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  counters: Readonly<Record<CounterId, Counter>>,
+  passenger: Counter,
+  primaryHex: HexCoord | null,
+): Counter {
+  const probeState: GameState = { ...state, counters };
+  const candidates: HexCoord[] = [];
+  if (primaryHex) candidates.push(primaryHex);
+  if (
+    passenger.startingHex &&
+    (!primaryHex ||
+      passenger.startingHex.col !== primaryHex.col ||
+      passenger.startingHex.row !== primaryHex.row)
+  ) {
+    candidates.push(passenger.startingHex);
+  }
+
+  if (passenger.ownerPlayerId !== null) {
+    for (const coord of candidates) {
+      const hex = getHex(catalog.map, coord.col, coord.row);
+      if (
+        !hex ||
+        !isLandPassableHex(hex) ||
+        isIntactNonFriendlyCastle(hex, state, passenger.ownerPlayerId)
+      ) {
+        continue;
+      }
+      if (!canEndMovementAtHex(probeState, passenger.ownerPlayerId, [passenger], coord.col, coord.row).ok) {
+        continue;
+      }
+      const castleHere = hex.cityId ? state.castles[hex.cityId] : undefined;
+      const insideCastle = Boolean(
+        castleHere &&
+          !castleHere.plundered &&
+          castleHere.controlledByPlayerId === passenger.ownerPlayerId &&
+          !state.activeSieges[castleHere.id],
+      );
+      return {
+        ...passenger,
+        location: { kind: 'hex', col: coord.col, row: coord.row, insideCastle },
+      };
+    }
+  }
+
+  if (passenger.type === 'monarch') {
+    return {
+      ...passenger,
+      location: { kind: 'castaway', col: ISLE_OF_FRIGHT_COORD.col, row: ISLE_OF_FRIGHT_COORD.row },
+    };
+  }
+
+  return {
+    ...passenger,
+    ownerPlayerId: null,
+    location: { kind: 'reserve' },
+    cannotActUntilRound: null,
+  };
+}
+
+/**
  * Rule 12.3.2.5.2 & 28.1.3.3: Remove units of deactivated/confused kingdoms back to reserve
  * at the end of the current player turn (eliminated units stay eliminated; mercenaries stay with owner).
  */
 function withdrawDeactivatedFactions(state: GameState, catalog: ReferenceCatalog): GameState {
   const withdrawing = new Set<FactionId>(state.turnState.deactivatedFactionIds);
   const nextCounters: Record<CounterId, Counter> = { ...state.counters };
+  const withdrawnFleetCoord = new Map<CounterId, HexCoord>();
   let changed = false;
 
   if (withdrawing.size > 0) {
@@ -114,6 +188,9 @@ function withdrawDeactivatedFactions(state: GameState, catalog: ReferenceCatalog
         c.location.kind === 'aboardFleet' ||
         c.location.kind === 'castaway'
       ) {
+        if (c.type === 'fleet' && c.location.kind === 'hex') {
+          withdrawnFleetCoord.set(c.id, { col: c.location.col, row: c.location.row });
+        }
         nextCounters[c.id] = {
           ...c,
           ownerPlayerId: null,
@@ -123,6 +200,25 @@ function withdrawDeactivatedFactions(state: GameState, catalog: ReferenceCatalog
         };
         changed = true;
       }
+    }
+  }
+
+  for (const c of Object.values(nextCounters)) {
+    if (c.location.kind !== 'aboardFleet') continue;
+    const parentFleet = nextCounters[c.location.fleetId];
+    if (
+      !parentFleet ||
+      parentFleet.location.kind !== 'hex' ||
+      parentFleet.ownerPlayerId !== c.ownerPlayerId
+    ) {
+      nextCounters[c.id] = evacuateOrphanedPassenger(
+        state,
+        catalog,
+        nextCounters,
+        c,
+        withdrawnFleetCoord.get(c.location.fleetId) ?? null,
+      );
+      changed = true;
     }
   }
 

@@ -22,6 +22,7 @@
     "test:e2e:portable": "playwright test --project=chromium",
     "test:e2e:chromium": "playwright test --project=chromium",
     "test:e2e:ios": "playwright test --project=ios-safari",
+    "test:e2e:firefox": "playwright test --project=firefox",
     "verify:base": "npm run lint && npm run test:coverage && npm run build",
     "test:local:gate": "npm run verify:base && npm run test:e2e:portable",
     "audit:json": "npm audit --json"

@@ -2,8 +2,8 @@
 
 ## Current Baseline
 
-- Pure TypeScript Basic Game engine (`src/engine/`), React 18 + Vite tabletop UI (`src/ui/`), strategic CPU driver (`src/ai/cpu-driver.ts`), and versioned localStorage/JSON persistence (`src/persistence/save-load.ts`).
-- Epics 1–4 (map viewport/tabletop UX, dev audit overlays, rulebook coverage matrix, global & transition invariants, 250-game seeded soak/fuzz suite, combat/retreat/diplomacy edge cases, sea transport UI/CPU, lone leader passage, Isle of Fright castaways, full siege interactions, Forced Peace & prisoner lifecycle, storm shelter & depleted mercenary stealing, and optional player re-entry) are complete; see `docs/backlog.md` for remaining Epic 5–6 items and `docs/rulebook-coverage-matrix.md` for section-by-section rule status.
+- Pure TypeScript Basic Game engine (`src/engine/`), React 18 + Vite tabletop UI (`src/ui/`), strategic CPU driver (`src/ai/cpu-driver.ts`), Web Worker evaluator (`src/ai/cpu.worker.ts`), and versioned localStorage/JSON persistence (`src/persistence/save-load.ts`).
+- Epics 1–5 (Basic Game engine rules, map viewport/tabletop UX, dev audit overlays, rulebook coverage matrix, global & transition invariants, 250-game seeded soak/fuzz suite, strategic CPU siege/multi-hex/monarch planning with Web Worker offloading, full keyboard navigation, ARIA semantics, colorblind-safe faction badges, and cross-browser Chromium/WebKit/Firefox CI-gated Pages deployment) are complete; see `docs/backlog.md` for remaining Epic 6 icebox items and `docs/rulebook-coverage-matrix.md` for section-by-section rule status.
 
 ## Source of Truth
 
@@ -27,6 +27,11 @@
 - **Prisoner preservation on faction deactivation:** `withdrawDeactivatedFactions` (`src/engine/rules/turns.ts`) must not return a monarch held inside an enemy `prison` to `reserve` when the monarch's own faction deactivates; only free them on Forced Peace, prison castle capture/loss, or captor elimination (`Rule 28.3.5`).
 - **`PlayerView` structural compatibility:** Shared glass-box math helpers (`computeSiegeMath`, `computeCombatMath`, `listFriendlyMercenaryPlacementHexes`, `listEligibleMercenaryReserves`) should pick `{ readonly players: Readonly<Record<PlayerId, Pick<PlayerState, 'homeFactionId'>>> }` instead of full `PlayerState` so both `GameState` and `PlayerView` are assignable without casts.
 - **CPU pathfinding guard:** Check co-location conditions (such as an unmoved co-located army ready to embark in `chooseSeaTransportAction`) before calling `findReachableHexes` for fleets to keep 250-game CPU soak runs fast.
+- **CPU Web Worker cancellation & revision guard:** Offloading CPU evaluation to a module Web Worker (`CpuWorkerClient`) must increment a monotonic epoch and terminate the active worker on `startNewGame`/`load`/`importJson`/`loadScenario`/`undo`, and ignore late worker replies whose `requestId` or state `revision` is stale.
+- **Cross-faction `aboardFleet` passenger evacuation:** When a `Treacherous` kingdom switches sides (`src/engine/rules/diplomacy.ts`) or a deactivated ally withdraws (`withdrawDeactivatedFactions` in `src/engine/rules/turns.ts`), evacuate any non-owned or stranded `aboardFleet` passengers (`evacuateOrphanedPassenger`) onto a legal landing hex, `startingHex`, Isle of Fright (`castaway` for monarchs), or `reserve`, and enforce passenger-fleet ownership matching in `validateStateInvariants`.
+- **Pathfinding & CPU hot-path performance:** Keep `computeTerrainStepCost` (`src/engine/map/terrain.ts`) allocation-free separate from `explainTerrainStepCost`, use integer-packed hexside lookups in `src/engine/map/audited-edges.ts`, deduplicate stack unit profiles cleanly in `findReachableHexes`, and evaluate CPU movement stacks in priority order ($O(N)$) so the 250-game CPU soak completes around ~60s.
+- **Eliminated players on the scoreboard:** Keep eliminated players rendered in `Sidebar` (`Turn Order & Standings`) with an `Elim` marker alongside `roundOrder` seats so Rule 29 VP standings remain inspectable after Turn 1 knockouts.
+- **Full Playwright suite:** `npm run test:e2e` runs Chromium + iOS Safari/WebKit + Firefox (`npm run test:e2e:portable` runs Chromium; Firefox binary requires `npx playwright install firefox`).
 - **Local reference PDFs:** Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted and ignored (`docs/refs/*.pdf`) unless explicitly authorized.
 - **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 
@@ -40,7 +45,7 @@
 
 - Base gate: `npm run verify:base` (`lint`, `test:coverage`, `build`)
 - Required local gate before completion: `npm run test:local:gate` (`verify:base` + `test:e2e:portable`)
-- Full Playwright suite (Chromium + iOS Safari/WebKit): `npm run test:e2e`
+- Full Playwright suite (Chromium + iOS Safari/WebKit + Firefox): `npm run test:e2e`
 - 250-game seeded CPU soak/fuzz suite: `npm run test:soak`
 - Conformance fixture validation: `python3 scripts/validate_conformance_suite.py`
 

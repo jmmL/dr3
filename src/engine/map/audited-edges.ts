@@ -15,10 +15,27 @@ export function canonicalEdgeKey(a: HexCoord, b: HexCoord): string {
   return `${p1.col},${p1.row}|${p2.col},${p2.row}`;
 }
 
+function packEdgeKey(aCol: number, aRow: number, bCol: number, bRow: number): number {
+  const firstFirst = aCol < bCol || (aCol === bCol && aRow <= bRow);
+  const c1 = firstFirst ? aCol : bCol;
+  const r1 = firstFirst ? aRow : bRow;
+  const c2 = firstFirst ? bCol : aCol;
+  const r2 = firstFirst ? bRow : aRow;
+  return (((c1 << 6) | r1) << 12) | ((c2 << 6) | r2);
+}
+
 function buildEdgeSet(edges: readonly HexEdgePair[]): ReadonlySet<string> {
   const set = new Set<string>();
   for (const [a, b] of edges) {
     set.add(canonicalEdgeKey({ col: a[0], row: a[1] }, { col: b[0], row: b[1] }));
+  }
+  return set;
+}
+
+function buildEdgeIntSet(edges: readonly HexEdgePair[]): ReadonlySet<number> {
+  const set = new Set<number>();
+  for (const [a, b] of edges) {
+    set.add(packEdgeKey(a[0], a[1], b[0], b[1]));
   }
   return set;
 }
@@ -192,14 +209,22 @@ export const MAJOR_RIVER_EDGE_SET: ReadonlySet<string> = buildEdgeSet(
   AUDITED_MAJOR_RIVER_CROSSING_EDGES,
 );
 
+const BLOCKED_WATER_EDGE_INTS: ReadonlySet<number> = buildEdgeIntSet(AUDITED_BLOCKED_WATER_EDGES);
+const BLOCKED_FLEET_LAND_EDGE_INTS: ReadonlySet<number> = buildEdgeIntSet(
+  AUDITED_BLOCKED_LAND_EDGES_FOR_FLEETS,
+);
+const MAJOR_RIVER_EDGE_INTS: ReadonlySet<number> = buildEdgeIntSet(
+  AUDITED_MAJOR_RIVER_CROSSING_EDGES,
+);
+
 export function isAuditedBlockedWaterEdge(a: HexCoord, b: HexCoord): boolean {
-  return BLOCKED_WATER_EDGE_SET.has(canonicalEdgeKey(a, b));
+  return BLOCKED_WATER_EDGE_INTS.has(packEdgeKey(a.col, a.row, b.col, b.row));
 }
 
 export function isAuditedBlockedFleetLandEdge(a: HexCoord, b: HexCoord): boolean {
-  return BLOCKED_FLEET_LAND_EDGE_SET.has(canonicalEdgeKey(a, b));
+  return BLOCKED_FLEET_LAND_EDGE_INTS.has(packEdgeKey(a.col, a.row, b.col, b.row));
 }
 
 export function isAuditedMajorRiverEdge(a: HexCoord, b: HexCoord): boolean {
-  return MAJOR_RIVER_EDGE_SET.has(canonicalEdgeKey(a, b));
+  return MAJOR_RIVER_EDGE_INTS.has(packEdgeKey(a.col, a.row, b.col, b.row));
 }
