@@ -1,14 +1,8 @@
 # DR3
 
-Browser-based implementation of Divine Right (3rd edition), focused on deterministic rules execution, conformance fixtures, and single-player gameplay.
+Browser-based single-player implementation of **Divine Right (3rd Edition — Basic Game)** built in pure TypeScript + React + Vite, with deterministic seeded gameplay, rulebook-aligned invariants, and a tabletop map interface.
 
-## Current Status
-
-- The repo is now explicitly rebaselined as a prototype with a trusted slice, not a near-complete rules implementation.
-- Trusted slice: movement, combat declaration/resolution, persistence, portable Chromium E2E, and runtime coverage for the movement/combat conformance chunks.
-- Scaffolded or adapter-only areas remain incomplete: diplomacy/cards, random events, sieges, victory conditions, and many unwired conformance chunks.
-- The September runtime review found player-handoff and RNG defects even though the existing gate passes; the trusted slice describes limited tested paths, not complete movement/combat rules or full-game reliability.
-- The active roadmap is [the solo-game implementation plan](docs/plans/2026-09-06-solo-game-implementation-plan.md), with a [detailed runtime-foundations plan](docs/plans/2026-09-06-runtime-foundations-plan.md) as its first package.
+Live deployment: https://jmml.github.io/dr3/
 
 ## Quick Start
 
@@ -22,34 +16,35 @@ npm run dev
 
 ```bash
 npm run verify:base
-npm run test:e2e:portable
-npm run test:local:visual
+npm run test:local:gate
+npm run test:e2e
+npm run test:soak
+python3 scripts/validate_conformance_suite.py
 ```
 
 Notes:
-- Supported toolchain baseline: Node `24.x`, npm `11.x` (`.nvmrc` and `package.json#engines` are the source of truth).
-- `npm run verify:base` runs lint, coverage-gated unit tests, conformance fixture validation, the conformance wiring report, and production build.
-- `npm run test:e2e:portable` is the reliable local browser lane.
-- `npm run test:local:visual` is intentionally separate from the main local gate.
-- `npm run test:conformance:report` prints each conformance chunk as `runtime-covered`, `adapter-only`, or `unwired`.
+- Supported toolchain baseline: Node `24.x` (`.nvmrc`) and npm `11.x` (`package.json#engines`).
+- `npm run verify:base` runs ESLint, Vitest with coverage thresholds, and TypeScript/Vite production build.
+- `npm run test:local:gate` runs `verify:base` plus portable Chromium Playwright E2E tests.
+- `npm run test:e2e` runs both `chromium` and `ios-safari` (WebKit) Playwright projects.
+- `npm run test:soak` runs 250 seeded 2P–6P 20-round CPU games checking state invariants, action transitions, negative-action fuzzing, save/load round-trips, and `PlayerView` isolation.
 
 ## Documentation Index
 
-- `docs/README.md` - top-level documentation map.
-- `docs/prd/divine-right-prd.md` - product intent and requirements.
-- `docs/architecture/app-architecture.md` - as-built architecture and module boundaries.
-- `docs/plans/README.md` - active vs archived plans.
-- `docs/tooling/mcp-playwright.md` - local MCP Playwright setup notes.
-- `docs/tooling/dependency-audit.md` - current npm audit triage and accepted risk notes.
-- `docs/refs/README.md` - reference dataset format and validation details.
+- [docs/README.md](docs/README.md) — documentation map.
+- [docs/architecture/app-architecture.md](docs/architecture/app-architecture.md) — module boundaries and runtime architecture.
+- [docs/backlog.md](docs/backlog.md) — prioritized Basic Game implementation backlog (Epics 1–6).
+- [docs/rulebook-coverage-matrix.md](docs/rulebook-coverage-matrix.md) — section-by-section DR3 rulebook verification matrix (Sections 1–31).
+- [docs/refs/README.md](docs/refs/README.md) — canonical reference datasets and validation scripts.
 
 ## Repository Layout
 
-- `src/engine/` - rules helpers and domain logic.
-- `src/game/` - boardgame.io wrapper and move/stage flow.
-- `src/ui/` - board and interaction components.
-- `src/persistence/` - local save/load and import/export.
-- `src/test/conformance/` - conformance harness and adapters.
-- `src/test/e2e/` - Playwright end-to-end tests.
-- `docs/conformance/` - fixture suites, schema, and coverage matrix.
-- `.github/workflows/` - CI and Pages deploy pipelines.
+- `src/engine/` — pure TypeScript game state, deterministic RNG, rules (`rules/`), hex map & audited edges (`map/`), reducer (`reduce.ts`), legal action enumeration (`legal.ts`), `PlayerView` masking (`view.ts`), global/transition invariants (`invariants.ts`), dev scenarios (`scenarios/`), and soak harness (`soak/`).
+- `src/ai/` — `PlayerView`-bounded strategic CPU driver (`cpu-driver.ts`).
+- `src/data/` — reference JSON loader (`load-refs.ts`).
+- `src/persistence/` — versioned localStorage save/load, JSON import/export, undo history, and regression fixture export (`save-load.ts`).
+- `src/ui/` — React tabletop map canvas + SVG overlay (`HexBoard`, `MapCanvasLayer`, `CounterChitLayer`, `MapAuditLayer`), camera/session hooks, and stage/inspector panels.
+- `src/test/` — Playwright E2E tests (`e2e/`) and 250-game soak suite (`soak/`).
+- `docs/` — architecture, backlog, rulebook coverage matrix, canonical reference datasets (`refs/`), and read-only conformance edge-case fixtures (`conformance/`).
+- `scripts/` — conformance fixture validator (`validate_conformance_suite.py`) and JSON minifier (`minimize_json.py`).
+- `.github/workflows/` — CI (`ci.yml`), conformance fixture validation (`conformance-validation.yml`), and GitHub Pages deployment (`deploy-pages.yml`).
