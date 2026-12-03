@@ -11,6 +11,11 @@ import type {
 import { hexKey } from '@/engine/types';
 import { computeCombatMath } from '@/engine/rules/combat';
 import { formatHexLabel } from '@/ui/map-calibration';
+import {
+  AdvanceChoiceCard,
+  PlayerReentryVoteCard,
+  PrisonerCaptureChoiceCard,
+} from './LifecycleDecisionCards';
 
 interface PendingDecisionPanelProps {
   readonly pending: PendingDecision;
@@ -36,7 +41,6 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   onDispatch,
 }) => {
   const [selectedCasualties, setSelectedCasualties] = useState<CounterId[]>([]);
-  const [selectedAdvancers, setSelectedAdvancers] = useState<CounterId[]>([]);
   const [selectedRetreatDest, setSelectedRetreatDest] = useState<number>(0);
   const [selectedMercId, setSelectedMercId] = useState<string>('');
   const [selectedMercHexIdx, setSelectedMercHexIdx] = useState<number>(0);
@@ -44,8 +48,6 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   useEffect(() => {
     if (pending.kind === 'combat_casualty_choice') {
       setSelectedCasualties(pending.eligibleCounterIds.slice(0, pending.requiredLosses));
-    } else if (pending.kind === 'combat_advance_choice') {
-      setSelectedAdvancers([...pending.eligibleCounterIds]);
     } else if (pending.kind === 'combat_retreat_choice') {
       setSelectedRetreatDest(0);
     } else if (pending.kind === 'event_replacement_choice') {
@@ -155,11 +157,18 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
           <div className="action-stack" style={{ marginTop: '0.5rem' }}>
             <strong className="mini-label">Deploy Mercenary:</strong>
             <select value={selectedMercId} onChange={(e) => setSelectedMercId(e.target.value)}>
-              {eligibleMercenaryReserves.map((cid) => (
-                <option key={cid} value={cid}>
-                  {view.counters[cid]!.name} ({view.counters[cid]!.type})
-                </option>
-              ))}
+              {eligibleMercenaryReserves.map((cid) => {
+                const c = view.counters[cid]!;
+                const stolenFrom =
+                  c.location.kind === 'hex' && c.ownerPlayerId && c.ownerPlayerId !== humanPlayerId
+                    ? ` · Steal from ${view.players[c.ownerPlayerId]?.name ?? c.ownerPlayerId}`
+                    : '';
+                return (
+                  <option key={cid} value={cid}>
+                    {c.name} ({c.type}){stolenFrom}
+                  </option>
+                );
+              })}
             </select>
             <select
               value={selectedMercHexIdx}
@@ -348,60 +357,40 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
     );
   }
 
-  const toggleAdv = (cid: CounterId) => {
-    setSelectedAdvancers((prev) =>
-      prev.includes(cid) ? prev.filter((id) => id !== cid) : [...prev, cid],
+  if (pending.kind === 'prisoner_capture_choice') {
+    return (
+      <PrisonerCaptureChoiceCard
+        pending={pending}
+        view={view}
+        catalog={catalog}
+        humanPlayerId={humanPlayerId}
+        onDispatch={onDispatch}
+      />
     );
-  };
-  return (
-    <section className="panel panel--accent" data-testid="advance-choice-panel">
-      <h2>Advance Into {formatHexLabel(pending.targetHex.col, pending.targetHex.row)}?</h2>
-      <div className="action-stack">
-        {pending.eligibleCounterIds.map((cid) => {
-          const c = view.counters[cid]!;
-          return (
-            <label key={cid} className="check-row">
-              <input
-                type="checkbox"
-                checked={selectedAdvancers.includes(cid)}
-                onChange={() => toggleAdv(cid)}
-              />
-              <span>{c.name}</span>
-            </label>
-          );
-        })}
-        <div className="btn-row">
-          <button
-            type="button"
-            className="btn-primary"
-            data-testid="confirm-advance-btn"
-            onClick={() =>
-              onDispatch(
-                {
-                  type: 'resolveAdvanceChoice',
-                  playerId: humanPlayerId,
-                  counterIds: selectedAdvancers,
-                },
-                false,
-              )
-            }
-          >
-            Advance ({selectedAdvancers.length})
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={() =>
-              onDispatch(
-                { type: 'resolveAdvanceChoice', playerId: humanPlayerId, counterIds: [] },
-                false,
-              )
-            }
-          >
-            Hold Position
-          </button>
-        </div>
-      </div>
-    </section>
-  );
+  }
+
+  if (pending.kind === 'player_reentry_vote') {
+    return (
+      <PlayerReentryVoteCard
+        pending={pending}
+        view={view}
+        humanPlayerId={humanPlayerId}
+        onDispatch={onDispatch}
+      />
+    );
+  }
+
+  if (pending.kind === 'combat_advance_choice') {
+    return (
+      <AdvanceChoiceCard
+        key={pending.id}
+        pending={pending}
+        view={view}
+        humanPlayerId={humanPlayerId}
+        onDispatch={onDispatch}
+      />
+    );
+  }
+
+  return null;
 };

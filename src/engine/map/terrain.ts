@@ -28,6 +28,22 @@ export function isPureWaterHex(hex: HexData): boolean {
   );
 }
 
+export const ISLE_OF_FRIGHT_COORD: HexCoord = { col: 2, row: 24 };
+
+export function hasFriendlyCastawayAtHex(
+  state: Pick<GameState, 'counters'>,
+  playerId: PlayerId,
+  coord: HexCoord,
+): boolean {
+  return Object.values(state.counters).some(
+    (c) =>
+      c.location.kind === 'castaway' &&
+      c.location.col === coord.col &&
+      c.location.row === coord.row &&
+      c.ownerPlayerId === playerId,
+  );
+}
+
 /**
  * Rule 20.3.1: Non-castle ports Bartertown and Freeport are seaports on the printed Minaria map
  * (with anchor icons) even though hexmap.json omits the 'port' terrain tag on their entries.
@@ -38,9 +54,12 @@ export function isPortHex(hex: HexData): boolean {
 
 export function isSeaAccessibleHex(
   hex: HexData,
-  state: Pick<GameState, 'castles'>,
+  state: Pick<GameState, 'castles'> & { readonly counters?: GameState['counters'] },
   playerId: PlayerId,
 ): boolean {
+  if (hex.name === 'Isle of Fright') {
+    return Boolean(state.counters && hasFriendlyCastawayAtHex({ counters: state.counters }, playerId, hex));
+  }
   if (hasTerrain(hex, 'sea') || hasTerrain(hex, 'seashore')) {
     return true;
   }
@@ -112,8 +131,10 @@ export function isLandBoundaryBlockedForFleet(_map: HexMap, from: HexData, to: H
   if (isAuditedBlockedFleetLandEdge(from, to)) {
     return true;
   }
-  const fromSeaOrCoast = hasTerrain(from, 'sea') || isCoastalHex(from);
-  const toSeaOrCoast = hasTerrain(to, 'sea') || isCoastalHex(to);
+  const fromSeaOrCoast =
+    hasTerrain(from, 'sea') || isCoastalHex(from) || from.name === 'Isle of Fright';
+  const toSeaOrCoast =
+    hasTerrain(to, 'sea') || isCoastalHex(to) || to.name === 'Isle of Fright';
   return !fromSeaOrCoast || !toSeaOrCoast;
 }
 
@@ -238,21 +259,21 @@ export function explainTerrainStepCost(
   const fromCoord: HexCoord = { col: from.col, row: from.row };
   const toCoord: HexCoord = { col: to.col, row: to.row };
 
-  // Fleets (Rule 21)
+  // Fleets (Rule 21 & 27.8)
   if (counter.type === 'fleet') {
+    if (to.name === 'Isle of Fright' && !hasFriendlyCastawayAtHex(state, playerId, to)) {
+      return {
+        passable: false,
+        cost: Infinity,
+        mustStop: false,
+        reason: 'Fleets may only enter Isle of Fright to rescue a friendly castaway.',
+      };
+    }
     if (!isSeaAccessibleHex(to, state, playerId)) {
       return { passable: false, cost: Infinity, mustStop: false, reason: 'Fleets can only move through sea, seashore, or friendly ports.' };
     }
     if (isLandBoundaryBlockedForFleet(catalog.map, from, to)) {
       return { passable: false, cost: Infinity, mustStop: false, reason: 'Fleets cannot cross all-land hexsides.' };
-    }
-    if (to.name === 'Isle of Fright') {
-      const hasCastaway = Object.values(state.counters).some(
-        (c) => c.location.kind === 'castaway' && c.location.col === to.col && c.location.row === to.row,
-      );
-      if (!hasCastaway) {
-        return { passable: false, cost: Infinity, mustStop: false, reason: 'Fleets may only enter Isle of Fright to rescue a castaway.' };
-      }
     }
     return {
       passable: true,
@@ -265,7 +286,17 @@ export function explainTerrainStepCost(
         mustStop: false,
         homeCountryBonus: false,
         usedMinimumMove: false,
-        terms: [{ label: isPortHex(to) ? 'Friendly Port' : 'Sea / Seashore', cost: 1 }],
+        terms: [
+          {
+            label:
+              to.name === 'Isle of Fright'
+                ? 'Isle of Fright (Rescue)'
+                : isPortHex(to)
+                  ? 'Friendly Port'
+                  : 'Sea / Seashore',
+            cost: 1,
+          },
+        ],
       },
     };
   }

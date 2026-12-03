@@ -9,6 +9,7 @@ import type {
   ReferenceCatalog,
 } from '@/engine/types';
 import { explainDiplomacyOdds } from '@/engine/rules/personalities';
+import { listEligibleForcedPeaceTargets } from '@/engine/rules/diplomacy';
 
 interface DiplomacyPanelProps {
   readonly view: PlayerView;
@@ -47,6 +48,67 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
     () => view.playerIds.filter((pid) => pid !== humanPlayerId && !view.players[pid]!.eliminated),
     [view.playerIds, view.players, humanPlayerId],
   );
+  const forcedPeaceTargets = useMemo(
+    () => listEligibleForcedPeaceTargets(view, humanPlayerId),
+    [view, humanPlayerId],
+  );
+  const heldPrisoners = useMemo(
+    () =>
+      Object.values(view.counters).filter(
+        (c) =>
+          c.type === 'monarch' &&
+          c.location.kind === 'prison' &&
+          c.location.captorPlayerId === humanPlayerId,
+      ),
+    [view.counters, humanPlayerId],
+  );
+
+  const renderForcedPeaceAndPrisoners = () => {
+    if (forcedPeaceTargets.length === 0 && heldPrisoners.length === 0) return null;
+    return (
+      <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
+        {forcedPeaceTargets.map((fp) => {
+          const fName = catalog.factions.get(fp.factionId)?.name ?? fp.factionId;
+          const basis = fp.viaPrisoner ? 'Prisoner' : 'Royal Castle';
+          return (
+            <button
+              key={fp.factionId}
+              type="button"
+              className="btn-secondary"
+              data-testid={`forced-peace-${fp.factionId}`}
+              onClick={() =>
+                onDispatch(
+                  { type: 'attemptForcedPeace', playerId: humanPlayerId, targetFactionId: fp.factionId },
+                  false,
+                )
+              }
+            >
+              Force Peace: {fName} ({fp.targetRoll}+ · {basis})
+            </button>
+          );
+        })}
+        {heldPrisoners.map((p) => {
+          const castleName =
+            p.location.kind === 'prison'
+              ? (view.castles[p.location.castleId]?.name ?? p.location.castleId)
+              : '';
+          return (
+            <button
+              key={p.id}
+              type="button"
+              className="btn-secondary"
+              data-testid={`execute-prisoner-${p.id}`}
+              onClick={() =>
+                onDispatch({ type: 'executePrisoner', playerId: humanPlayerId, monarchId: p.id }, false)
+              }
+            >
+              Execute {p.name} ({castleName} · 0 VP, -1 Dip)
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
 
   const dipTarget = useMemo(() => {
     if (dipFn === 'activate') {
@@ -77,6 +139,7 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
         ) : (
           <p className="muted">Your ambassador has returned from this turn&apos;s mission.</p>
         )}
+        {renderForcedPeaceAndPrisoners()}
         <button
           type="button"
           className="btn-primary"
@@ -254,6 +317,7 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
             Skip
           </button>
         </div>
+        {renderForcedPeaceAndPrisoners()}
       </div>
     </section>
   );

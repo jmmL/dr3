@@ -102,6 +102,15 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
       if (!fleet || fleet.type !== 'fleet') {
         errors.push(`Counter ${counter.id} aboard invalid fleet ${counter.location.fleetId}.`);
       }
+    } else if (counter.location.kind === 'castaway') {
+      if (counter.type !== 'monarch') {
+        errors.push(`Non-monarch counter ${counter.id} cannot be castaway.`);
+      }
+      if (counter.location.col !== 2 || counter.location.row !== 24) {
+        errors.push(
+          `Castaway monarch ${counter.id} at (${counter.location.col},${counter.location.row}) must be on Isle of Fright (2,24).`,
+        );
+      }
     }
   }
 
@@ -179,6 +188,14 @@ export function validateStateInvariants(state: GameState, catalog: ReferenceCata
     for (const award of entry.vpAwards) {
       if (!state.players[award.playerId]) {
         errors.push(`VP award in log #${entry.id} references unknown player "${award.playerId}".`);
+        continue;
+      }
+      if (award.cause === 'reentry_reset') {
+        if (!Number.isInteger(award.amount) || award.amount > 0) {
+          errors.push(`Re-entry VP reset in log #${entry.id} must be <= 0 (got ${award.amount}).`);
+          continue;
+        }
+        loggedVpByPlayer.set(award.playerId, (loggedVpByPlayer.get(award.playerId) ?? 0) + award.amount);
         continue;
       }
       if (!Number.isInteger(award.amount) || award.amount <= 0) {
@@ -370,7 +387,18 @@ export function validateActionTransition(
 
         for (const c of prevCounters) {
           const nextC = nextState.counters[c.id];
-          if (!nextC || nextC.location.kind !== 'hex') {
+          if (!nextC) {
+            errors.push(`Moved counter ${c.id} missing after moveCounters.`);
+            continue;
+          }
+          if (
+            c.type === 'monarch' &&
+            (nextC.location.kind === 'eliminated' || nextC.location.kind === 'prison')
+          ) {
+            // Lone monarch killed or captured during passage fate roll (Rule 26.5)
+            continue;
+          }
+          if (nextC.location.kind !== 'hex') {
             errors.push(`Moved counter ${c.id} missing hex location after moveCounters.`);
             continue;
           }
@@ -476,21 +504,63 @@ export function validateActionTransition(
   } else if (action.type === 'resolveAdvanceChoice') {
     const prevPending = prevState.pendingDecisions[0];
     if (prevPending?.kind === 'combat_advance_choice') {
-      const toHex = getHex(catalog.map, prevPending.targetHex.col, prevPending.targetHex.row);
-      if (toHex) {
+      const targetHex = getHex(catalog.map, prevPending.targetHex.col, prevPending.targetHex.row);
+      const reliefCastle =
+        action.enterReliefCastle && prevPending.reliefCastleId
+          ? prevState.castles[prevPending.reliefCastleId]
+          : undefined;
+      const reliefHex = reliefCastle
+        ? getHex(catalog.map, reliefCastle.col, reliefCastle.row)
+        : undefined;
+      if (targetHex) {
         for (const cid of action.counterIds) {
           const prevC = prevState.counters[cid];
           const nextC = nextState.counters[cid];
           if (!prevC || prevC.location.kind !== 'hex' || !nextC || nextC.location.kind !== 'hex') continue;
           const fromHex = getHex(catalog.map, prevC.location.col, prevC.location.row);
-          if (
-            !fromHex ||
+          if (!fromHex) {
+            errors.push(`Counter ${cid} advanced from invalid hex.`);
+            continue;
+          }
+          if (reliefHex && reliefCastle) {
+            const isDirect =
+              prevPending.targetHex.col === reliefCastle.col &&
+              prevPending.targetHex.row === reliefCastle.row;
+            const validRelief = isDirect
+              ? canUnitRetreatAcrossHexside(
+                  catalog.map,
+                  prevState,
+                  prevC.type,
+                  fromHex,
+                  reliefHex,
+                  action.playerId,
+                )
+              : canUnitRetreatAcrossHexside(
+                  catalog.map,
+                  prevState,
+                  prevC.type,
+                  fromHex,
+                  targetHex,
+                  action.playerId,
+                ) &&
+                canUnitRetreatAcrossHexside(
+                  catalog.map,
+                  prevState,
+                  prevC.type,
+                  targetHex,
+                  reliefHex,
+                  action.playerId,
+                );
+            if (!validRelief) {
+              errors.push(`Counter ${cid} relief-advanced across illegal boundary.`);
+            }
+          } else if (
             !canUnitRetreatAcrossHexside(
               catalog.map,
               prevState,
               prevC.type,
               fromHex,
-              toHex,
+              targetHex,
               action.playerId,
             )
           ) {

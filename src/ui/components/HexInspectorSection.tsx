@@ -9,6 +9,7 @@ import type {
   ReferenceCatalog,
 } from '@/engine/types';
 import { getHex, hasTerrain } from '@/engine/map/hex-grid';
+import { ISLE_OF_FRIGHT_COORD, isPortHex } from '@/engine/map/terrain';
 import { formatHexLabel } from '@/ui/map-calibration';
 import { AnchorIcon, CastleIcon, CrownIcon, ScrollIcon, ShipIcon, SwordsIcon } from './Icons';
 
@@ -79,13 +80,26 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
   const cargoAboardFleetsInHex = Object.values(view.counters).filter(
     (c) => c.location.kind === 'aboardFleet' && myFleetIds.has(c.location.fleetId),
   );
+  const castawaysInSelectedHex: Counter[] = selectedHex
+    ? Object.values(view.counters).filter(
+        (c) =>
+          c.location.kind === 'castaway' &&
+          c.location.col === selectedHex.col &&
+          c.location.row === selectedHex.row,
+      )
+    : [];
+  const isIsleOfFright = Boolean(
+    selectedHex &&
+      selectedHex.col === ISLE_OF_FRIGHT_COORD.col &&
+      selectedHex.row === ISLE_OF_FRIGHT_COORD.row,
+  );
   const canDebarkHere = Boolean(
     isHumanTurn &&
       view.stage === 'movement' &&
       selectedHex &&
       hexData &&
-      (hasTerrain(hexData, 'port') ||
-        (hasTerrain(hexData, 'seashore') && !hasTerrain(hexData, 'mountain'))),
+      !isIsleOfFright &&
+      (isPortHex(hexData) || (hasTerrain(hexData, 'seashore') && !hasTerrain(hexData, 'mountain'))),
   );
   const findEmbarkFleetFor = (unit: Counter): Counter | undefined => {
     if (!isHumanTurn || view.stage !== 'movement' || unit.hasMoved) return undefined;
@@ -181,6 +195,16 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
                   const isSelected = selectedCounterIds.includes(c.id);
                   const insideLabel =
                     c.location.kind === 'hex' && c.location.insideCastle ? ' · Inside' : '';
+                  const fleetArmyCount =
+                    c.type === 'fleet'
+                      ? cargoAboardFleetsInHex.filter(
+                          (cargo) =>
+                            cargo.location.kind === 'aboardFleet' &&
+                            cargo.location.fleetId === c.id &&
+                            cargo.type === 'army',
+                        ).length
+                      : 0;
+                  const fleetCapLabel = c.type === 'fleet' ? ` · Cargo ${fleetArmyCount}/1 army` : '';
                   return (
                     <li
                       key={c.id}
@@ -197,7 +221,10 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
                         {unitTypeIcon(c.type)}
                         <span className="unit-name">
                           {c.name}
-                          <span className="muted">{insideLabel}</span>
+                          <span className="muted">
+                            {insideLabel}
+                            {fleetCapLabel}
+                          </span>
                         </span>
                       </label>
                       <span className="num muted">
@@ -231,6 +258,21 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
                   );
                 })}
               </ul>
+              {castawaysInSelectedHex.length > 0 && (
+                <div className="action-stack" style={{ marginTop: '0.5rem' }} data-testid="castaway-inspector-list">
+                  <strong className="mini-label">Castaways on Isle of Fright (-1 Combat/Siege)</strong>
+                  <ul className="data-list">
+                    {castawaysInSelectedHex.map((m) => (
+                      <li key={m.id} className="data-row">
+                        <span className="check-row">
+                          {unitTypeIcon(m.type)}
+                          <span className="unit-name">{m.name} (Adrift — sail friendly fleet here to rescue)</span>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {cargoAboardFleetsInHex.length > 0 && (
                 <div className="action-stack" style={{ marginTop: '0.5rem' }} data-testid="fleet-cargo-list">
                   <strong className="mini-label">Embarked Aboard Fleet(s)</strong>
