@@ -110,6 +110,7 @@ export function createInitialGameState(
         confusionUntilRound: null,
         blackmailedByPlayerId: null,
         curedByPlayerId: null,
+        deactivationGracePlayerIds: [],
       };
     } else {
       const personalityId = shuffledPersonalities.value[personalityCursor++]!;
@@ -126,6 +127,7 @@ export function createInitialGameState(
         confusionUntilRound: null,
         blackmailedByPlayerId: null,
         curedByPlayerId: null,
+        deactivationGracePlayerIds: [],
       };
     }
   }
@@ -196,6 +198,7 @@ export function createInitialGameState(
           hasAttacked: false,
           hasRetreated: false,
           usedLeaderBonus: false,
+          leaderAssistMonarchId: null,
           transportedThisTurn: false,
           madeSiegeAttackThisTurn: false,
           cannotActUntilRound: null,
@@ -235,6 +238,7 @@ export function createInitialGameState(
       hasAttacked: false,
       hasRetreated: false,
       usedLeaderBonus: false,
+      leaderAssistMonarchId: null,
       transportedThisTurn: false,
       madeSiegeAttackThisTurn: false,
       cannotActUntilRound: null,
@@ -260,6 +264,7 @@ export function createInitialGameState(
       hasAttacked: false,
       hasRetreated: false,
       usedLeaderBonus: false,
+      leaderAssistMonarchId: null,
       transportedThisTurn: false,
       madeSiegeAttackThisTurn: false,
       cannotActUntilRound: null,

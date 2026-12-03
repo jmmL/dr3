@@ -3,6 +3,7 @@ import type {
   CounterId,
   DeclaredAttack,
   DomainResult,
+  FactionId,
   GameState,
   HexCoord,
   PlayerId,
@@ -10,23 +11,25 @@ import type {
   VpAwardRecord,
 } from '@/engine/types';
 import { fail, hexKey, ok } from '@/engine/types';
-import { getHex, getNeighborCoords, hasTerrain, isAdjacent } from '@/engine/map/hex-grid';
+import { getHex, getNeighborCoords, hasTerrain, hexDistance, isAdjacent } from '@/engine/map/hex-grid';
 import {
   canUnitCrossHexsideForCombat,
   canUnitRetreatAcrossHexside,
+  isIntactNonFriendlyCastle,
 } from '@/engine/map/terrain';
 import { canEndMovementAtHex, getCountersAtHex } from '@/engine/map/pathfinding';
 import { rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
 import { explainPersonalityCombatModifier } from './personalities';
 import { resolveMonarchFateRoll } from './siege';
+import { hasEnemyCombatUnitAtHex } from './diplomacy';
 
 export function getOutsideEnemyCombatUnits(
-  state: GameState,
+  state: Pick<GameState, 'counters'>,
   attackerPlayerId: PlayerId,
   targetHex: HexCoord,
 ): Counter[] {
-  return getCountersAtHex(state, targetHex.col, targetHex.row).filter(
+  return getCountersAtHex(state as GameState, targetHex.col, targetHex.row).filter(
     (c) =>
       c.ownerPlayerId !== null &&
       c.ownerPlayerId !== attackerPlayerId &&
@@ -37,7 +40,7 @@ export function getOutsideEnemyCombatUnits(
 }
 
 export function isCounterEligibleToAttack(
-  state: GameState,
+  state: Pick<GameState, 'counters' | 'factions' | 'turnState' | 'round'>,
   counter: Counter,
   playerId: PlayerId,
 ): DomainResult<true> {
@@ -191,10 +194,76 @@ export function declareAttack(
 }
 
 /**
+ * Rule 25.12.1: If any combat unit in a hex attacks, all eligible combat units in that hex
+ * that have a legal attack target must be assigned to an attack before closing declarations.
+ */
+export function findUnassignedMandatoryAttackers(
+  state: Pick<GameState, 'counters' | 'castles' | 'factions' | 'turnState' | 'round'>,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+): Counter[] {
+  const attackingHexTargets = new Map<string, Set<string>>();
+  for (const atk of state.turnState.declaredAttacks) {
+    if (atk.attackerPlayerId !== playerId) continue;
+    const targetKey = hexKey(atk.targetHex.col, atk.targetHex.row);
+    for (const cid of atk.attackerCounterIds) {
+      const c = state.counters[cid];
+      if (!c || (c.type !== 'army' && c.type !== 'fleet') || c.location.kind !== 'hex') continue;
+      const hKey = hexKey(c.location.col, c.location.row);
+      const targets = attackingHexTargets.get(hKey) ?? new Set<string>();
+      targets.add(targetKey);
+      attackingHexTargets.set(hKey, targets);
+    }
+  }
+
+  if (attackingHexTargets.size === 0) return [];
+
+  const unassigned: Counter[] = [];
+  for (const [hKey, existingTargetKeys] of attackingHexTargets.entries()) {
+    const [cs, rs] = hKey.split(',');
+    const col = Number(cs);
+    const row = Number(rs);
+    const originHex = getHex(catalog.map, col, row);
+    if (!originHex) continue;
+    const neighbors = getNeighborCoords(catalog.map, col, row);
+
+    for (const c of Object.values(state.counters)) {
+      if (c.ownerPlayerId !== playerId) continue;
+      if (c.type !== 'army' && c.type !== 'fleet') continue;
+      if (c.location.kind !== 'hex' || c.location.col !== col || c.location.row !== row) continue;
+      if (!isCounterEligibleToAttack(state, c, playerId).ok) continue;
+
+      const hasLegalTarget = neighbors.some((nb) => {
+        const nbKey = hexKey(nb.col, nb.row);
+        const nbHex = getHex(catalog.map, nb.col, nb.row);
+        if (!nbHex) return false;
+        if (!canUnitCrossHexsideForCombat(catalog.map, state, c.type, originHex, nbHex, playerId)) {
+          return false;
+        }
+        if (existingTargetKeys.has(nbKey)) {
+          return true;
+        }
+        return (
+          !state.turnState.attackedHexKeys.includes(nbKey) &&
+          getOutsideEnemyCombatUnits(state, playerId, nb).length > 0
+        );
+      });
+
+      if (hasLegalTarget) {
+        unassigned.push(c);
+      }
+    }
+  }
+
+  return unassigned;
+}
+
+/**
  * Step F.2: Close attack declarations before resolving any battle (Rule 25.5.1, 25.12.1).
  */
 export function closeAttackDeclarations(
   state: GameState,
+  catalog: ReferenceCatalog,
   playerId: PlayerId,
 ): DomainResult<GameState> {
   if (state.phase !== 'playing' || state.stage !== 'combat') {
@@ -208,6 +277,14 @@ export function closeAttackDeclarations(
   }
   if (state.turnState.declaredAttacks.length === 0) {
     return fail('No attacks have been declared; you may end your turn directly.', '25.1.3');
+  }
+
+  const unassigned = findUnassignedMandatoryAttackers(state, catalog, playerId);
+  if (unassigned.length > 0) {
+    return fail(
+      `All eligible combat units in an attacking hex must attack (unassigned: ${unassigned.map((u) => u.name).join(', ')}).`,
+      '25.12.1',
+    );
   }
 
   return ok({
@@ -232,16 +309,44 @@ export function closeAttackDeclarations(
   });
 }
 
-export function listLegalRetreatDestinations(
+export interface RetreatDisplacementInfo {
+  readonly displacedCounterIds: readonly CounterId[];
+  readonly displacedTo: HexCoord;
+}
+
+export interface LegalRetreatOptions {
+  readonly legalDestinations: HexCoord[];
+  readonly displacementByDestKey: Record<string, RetreatDisplacementInfo>;
+}
+
+export function listLegalRetreatOptions(
   state: GameState,
   catalog: ReferenceCatalog,
   defenderPlayerId: PlayerId,
   fromHex: HexCoord,
   defendingUnits: readonly Counter[],
-): HexCoord[] {
+): LegalRetreatOptions {
   const fromHexData = getHex(catalog.map, fromHex.col, fromHex.row);
-  if (!fromHexData) return [];
-  const result: HexCoord[] = [];
+  if (!fromHexData) return { legalDestinations: [], displacementByDestKey: {} };
+
+  const normalDestinations: HexCoord[] = [];
+
+  // Rule 17.4.4: Defenders outside their own intact, unbesieged castle may retreat inside the castle
+  if (fromHexData.cityId) {
+    const ownCastle = state.castles[fromHexData.cityId];
+    if (
+      ownCastle &&
+      !ownCastle.plundered &&
+      ownCastle.controlledByPlayerId === defenderPlayerId &&
+      !state.activeSieges[ownCastle.id] &&
+      defendingUnits.every((u) => u.type !== 'fleet' || ownCastle.isPort) &&
+      canEndMovementAtHex(state, defenderPlayerId, defendingUnits, fromHex.col, fromHex.row).ok
+    ) {
+      normalDestinations.push({ col: fromHex.col, row: fromHex.row });
+    }
+  }
+
+  // Rule 25.2.4: Normal adjacent non-enemy destinations
   for (const nb of getNeighborCoords(catalog.map, fromHex.col, fromHex.row)) {
     const nbHex = getHex(catalog.map, nb.col, nb.row);
     if (!nbHex) continue;
@@ -250,10 +355,104 @@ export function listLegalRetreatDestinations(
     );
     if (!terrainOk) continue;
     if (canEndMovementAtHex(state, defenderPlayerId, defendingUnits, nb.col, nb.row).ok) {
-      result.push(nb);
+      normalDestinations.push(nb);
     }
   }
-  return result;
+
+  // Rule 25.2.6: Displacement is only allowed if no non-displacing retreat option exists
+  if (normalDestinations.length > 0) {
+    return { legalDestinations: normalDestinations, displacementByDestKey: {} };
+  }
+
+  // Rule 25.2.6-25.2.8: Allied unit displacement fallback
+  const retreatingKingdoms = new Set<FactionId>();
+  for (const u of defendingUnits) {
+    if (!u.isMercenary && u.factionId !== 'mercenary' && u.type !== 'ambassador') {
+      retreatingKingdoms.add(u.factionId);
+    }
+  }
+  if (retreatingKingdoms.size !== 1) {
+    return { legalDestinations: [], displacementByDestKey: {} };
+  }
+  const retreatingKingdom = Array.from(retreatingKingdoms)[0]!;
+
+  const displacementDestinations: HexCoord[] = [];
+  const displacementByDestKey: Record<string, RetreatDisplacementInfo> = {};
+
+  for (const nb of getNeighborCoords(catalog.map, fromHex.col, fromHex.row)) {
+    const nbHex = getHex(catalog.map, nb.col, nb.row);
+    if (!nbHex) continue;
+    const terrainOk = defendingUnits.every((u) =>
+      canUnitRetreatAcrossHexside(catalog.map, state, u.type, fromHexData, nbHex, defenderPlayerId),
+    );
+    if (!terrainOk) continue;
+    if (hasEnemyCombatUnitAtHex(state, defenderPlayerId, nb)) continue;
+    if (nbHex.cityId && state.activeSieges[nbHex.cityId]) continue;
+
+    const displacedUnits = getCountersAtHex(state, nb.col, nb.row).filter(
+      (c) =>
+        c.ownerPlayerId === defenderPlayerId &&
+        !c.isMercenary &&
+        c.factionId !== 'mercenary' &&
+        c.factionId !== retreatingKingdom &&
+        c.type !== 'ambassador',
+    );
+    if (displacedUnits.length === 0) continue;
+
+    const legalDispDests: HexCoord[] = [];
+    for (const dispDest of getNeighborCoords(catalog.map, nb.col, nb.row)) {
+      // Rule 25.2.8: Two stacks may not simply trade places
+      if (dispDest.col === fromHex.col && dispDest.row === fromHex.row) continue;
+      // Rule 25.2.7: Displaced units must move to an unoccupied adjacent hex (ignoring ambassadors)
+      const occupants = getCountersAtHex(state, dispDest.col, dispDest.row);
+      if (!occupants.every((c) => c.type === 'ambassador')) continue;
+
+      const dispHex = getHex(catalog.map, dispDest.col, dispDest.row);
+      if (!dispHex) continue;
+      if (dispHex.cityId && state.activeSieges[dispHex.cityId]) continue;
+
+      const dispTerrainOk = displacedUnits.every((du) =>
+        canUnitRetreatAcrossHexside(catalog.map, state, du.type, nbHex, dispHex, defenderPlayerId),
+      );
+      if (dispTerrainOk) {
+        legalDispDests.push(dispDest);
+      }
+    }
+
+    if (legalDispDests.length > 0) {
+      const displacedCapital = catalog.factions.get(
+        displacedUnits[0]!.factionId as FactionId,
+      )?.capitalCoord;
+      legalDispDests.sort((a, b) => {
+        if (displacedCapital) {
+          const distDiff = hexDistance(a, displacedCapital) - hexDistance(b, displacedCapital);
+          if (distDiff !== 0) return distDiff;
+        }
+        return a.col !== b.col ? a.col - b.col : a.row - b.row;
+      });
+      displacementDestinations.push(nb);
+      displacementByDestKey[hexKey(nb.col, nb.row)] = {
+        displacedCounterIds: displacedUnits.map((u) => u.id),
+        displacedTo: legalDispDests[0]!,
+      };
+    }
+  }
+
+  return {
+    legalDestinations: displacementDestinations,
+    displacementByDestKey,
+  };
+}
+
+export function listLegalRetreatDestinations(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  defenderPlayerId: PlayerId,
+  fromHex: HexCoord,
+  defendingUnits: readonly Counter[],
+): HexCoord[] {
+  return listLegalRetreatOptions(state, catalog, defenderPlayerId, fromHex, defendingUnits)
+    .legalDestinations;
 }
 
 function eliminateCounters(
@@ -341,20 +540,23 @@ function finalizeBattleAndCheckAdvance(
     attack.attackerPlayerId,
     attack.targetHex,
   );
-  const survivingAttackers = attack.attackerCounterIds.filter((id) => {
-    const c = nextCounters[id];
-    if (!c || c.location.kind !== 'hex' || !targetHexData) return false;
-    const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
-    if (!fromHexData) return false;
-    return canUnitRetreatAcrossHexside(
-      catalog.map,
-      state,
-      c.type,
-      fromHexData,
-      targetHexData,
-      attack.attackerPlayerId,
-    );
-  });
+  const survivingAttackers =
+    targetHexData && !isIntactNonFriendlyCastle(targetHexData, state, attack.attackerPlayerId)
+      ? attack.attackerCounterIds.filter((id) => {
+          const c = nextCounters[id];
+          if (!c || c.location.kind !== 'hex') return false;
+          const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+          if (!fromHexData) return false;
+          return canUnitRetreatAcrossHexside(
+            catalog.map,
+            state,
+            c.type,
+            fromHexData,
+            targetHexData,
+            attack.attackerPlayerId,
+          );
+        })
+      : [];
 
   let nextPending = state.pendingDecisions;
   if (remainingDefenders.length === 0 && survivingAttackers.length > 0) {
@@ -700,11 +902,12 @@ export function resolveBattle(
 
   // Offer Retreat Before Combat to defender if any legal destination exists and stack hasn't already retreated (Rule 25.2)
   const canRetreat = allDefenders.every((c) => !c.hasRetreated);
-  const legalDestinations = canRetreat
-    ? listLegalRetreatDestinations(state, catalog, attack.defenderPlayerId, attack.targetHex, allDefenders)
-    : [];
+  const retreatOptions = canRetreat
+    ? listLegalRetreatOptions(state, catalog, attack.defenderPlayerId, attack.targetHex, allDefenders)
+    : { legalDestinations: [], displacementByDestKey: {} };
 
-  if (legalDestinations.length > 0) {
+  if (retreatOptions.legalDestinations.length > 0) {
+    const hasDisplacements = Object.keys(retreatOptions.displacementByDestKey).length > 0;
     return ok({
       ...state,
       revision: state.revision + 1,
@@ -716,7 +919,10 @@ export function resolveBattle(
           attackId: attack.id,
           targetHex: attack.targetHex,
           defenderCounterIds: allDefenders.map((c) => c.id),
-          legalDestinations,
+          legalDestinations: retreatOptions.legalDestinations,
+          ...(hasDisplacements
+            ? { displacementByDestKey: retreatOptions.displacementByDestKey }
+            : {}),
           ruleRef: '25.2',
         },
         ...state.pendingDecisions,
@@ -728,6 +934,86 @@ export function resolveBattle(
     ...executeCombatDiceRoll(state, catalog, attack),
     revision: state.revision + 1,
   });
+}
+
+function applyRetreatMovement(
+  counters: Readonly<Record<CounterId, Counter>>,
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  retreatingIds: readonly CounterId[],
+  destination: HexCoord,
+  targetHex: HexCoord,
+  displacementInfo?: RetreatDisplacementInfo,
+): {
+  readonly counters: Record<CounterId, Counter>;
+  readonly displaced: boolean;
+  readonly insideOwnCastle: boolean;
+} {
+  const isInsideOwnCastle = destination.col === targetHex.col && destination.row === targetHex.row;
+  const destHex = getHex(catalog.map, destination.col, destination.row);
+  const destCastle = destHex?.cityId ? state.castles[destHex.cityId] : undefined;
+  const insideCastle =
+    isInsideOwnCastle ||
+    Boolean(destCastle && !destCastle.plundered && destCastle.controlledByPlayerId === playerId);
+
+  const nextCounters: Record<CounterId, Counter> = { ...counters };
+  for (const cid of retreatingIds) {
+    const c = nextCounters[cid];
+    if (!c) continue;
+    nextCounters[cid] = {
+      ...c,
+      location: { kind: 'hex', col: destination.col, row: destination.row, insideCastle },
+      hasRetreated: true,
+    };
+  }
+
+  let displaced = false;
+  if (displacementInfo) {
+    const retreatingNonMercFactions = new Set(
+      retreatingIds
+        .map((id) => nextCounters[id])
+        .filter(
+          (c): c is Counter =>
+            Boolean(c && !c.isMercenary && c.factionId !== 'mercenary' && c.type !== 'ambassador'),
+        )
+        .map((c) => c.factionId),
+    );
+    const sameKingdomAsDisplaced = displacementInfo.displacedCounterIds.some((did) => {
+      const dc = nextCounters[did];
+      return dc && retreatingNonMercFactions.has(dc.factionId);
+    });
+    // Displacement only triggers if retreating stack includes non-mercenary units of a different kingdom
+    const needsDisplacement =
+      retreatingNonMercFactions.size > 0 && !sameKingdomAsDisplaced;
+    if (needsDisplacement) {
+      const dispHex = getHex(
+        catalog.map,
+        displacementInfo.displacedTo.col,
+        displacementInfo.displacedTo.row,
+      );
+      const dispCastle = dispHex?.cityId ? state.castles[dispHex.cityId] : undefined;
+      const dispInsideCastle = Boolean(
+        dispCastle && !dispCastle.plundered && dispCastle.controlledByPlayerId === playerId,
+      );
+      for (const did of displacementInfo.displacedCounterIds) {
+        const dc = nextCounters[did];
+        if (!dc) continue;
+        nextCounters[did] = {
+          ...dc,
+          location: {
+            kind: 'hex',
+            col: displacementInfo.displacedTo.col,
+            row: displacementInfo.displacedTo.row,
+            insideCastle: dispInsideCastle,
+          },
+        };
+        displaced = true;
+      }
+    }
+  }
+
+  return { counters: nextCounters, displaced, insideOwnCastle: isInsideOwnCastle };
 }
 
 export function resolveRetreatChoice(
@@ -782,21 +1068,44 @@ export function resolveRetreatChoice(
     return fail('Choose a legal adjacent non-enemy hex to retreat into.', '25.2.4');
   }
 
-  // Rule 25.2.2-25.2.3: Test unit with least chance first (Human/mercenary = 4+, Non-Human = 3+)
-  const hasHuman = decision.defenderCounterIds.some((id) => {
-    const c = state.counters[id];
-    if (!c) return false;
-    if (c.factionId === 'mercenary') return true;
-    return catalog.factions.get(c.factionId)?.isHuman ?? true;
-  });
-  const threshold = hasHuman ? 4 : 3;
-  const roll = rollDie(stateWithoutDecision.rng, 6);
-  const succeeded = roll.value >= threshold;
+  const destKey = hexKey(destination.col, destination.row);
+  const displacementInfo = decision.displacementByDestKey?.[destKey];
 
-  if (!succeeded) {
-    const failedState: GameState = {
+  // Rule 25.2.2-25.2.3: Partition human/mercenary (4+) vs non-human (3+)
+  const humanIds: CounterId[] = [];
+  const nonHumanIds: CounterId[] = [];
+  for (const id of decision.defenderCounterIds) {
+    const c = state.counters[id];
+    if (!c) continue;
+    const isHuman =
+      c.isMercenary || c.factionId === 'mercenary' || (catalog.factions.get(c.factionId)?.isHuman ?? true);
+    if (isHuman) humanIds.push(id);
+    else nonHumanIds.push(id);
+  }
+
+  const isMixed = humanIds.length > 0 && nonHumanIds.length > 0;
+  const primaryThreshold = humanIds.length > 0 ? 4 : 3;
+  const firstRoll = rollDie(stateWithoutDecision.rng, 6);
+
+  if (firstRoll.value >= primaryThreshold) {
+    const moved = applyRetreatMovement(
+      stateWithoutDecision.counters,
+      stateWithoutDecision,
+      catalog,
+      playerId,
+      decision.defenderCounterIds,
+      destination,
+      decision.targetHex,
+      displacementInfo,
+    );
+    const destNote = moved.insideOwnCastle
+      ? `inside castle at (${destination.col}, ${destination.row})`
+      : `to (${destination.col}, ${destination.row})${moved.displaced && displacementInfo ? ` (displacing allied stack to (${displacementInfo.displacedTo.col}, ${displacementInfo.displacedTo.row}))` : ''}`;
+
+    const retreatedState: GameState = {
       ...stateWithoutDecision,
-      rng: roll.rng,
+      rng: firstRoll.rng,
+      counters: moved.counters,
       log: [
         ...stateWithoutDecision.log,
         {
@@ -804,37 +1113,85 @@ export function resolveRetreatChoice(
           round: stateWithoutDecision.round,
           playerId,
           stage: 'combat',
-          message: `${state.players[playerId]!.name} failed retreat before combat (rolled ${roll.value}, needed ${threshold}+). Battle joined!`,
-          ruleRef: '25.2.2',
+          message: `${state.players[playerId]!.name} retreated before combat (rolled ${firstRoll.value} vs ${primaryThreshold}+) ${destNote}.`,
+          ruleRef: moved.insideOwnCastle ? '17.4.4' : moved.displaced ? '25.2.6' : '25.2',
         },
       ],
       nextLogId: stateWithoutDecision.nextLogId + 1,
     };
-    return ok(executeCombatDiceRoll(failedState, catalog, attack));
+
+    return ok(finalizeBattleAndCheckAdvance(retreatedState, catalog, attack));
   }
 
-  // Retreat succeeds: move all defending counters to destination and offer attacker advance (Rule 25.2.11)
-  const destHex = getHex(catalog.map, destination.col, destination.row);
-  const destCastle = destHex?.cityId ? state.castles[destHex.cityId] : undefined;
-  const insideCastle = Boolean(
-    destCastle && !destCastle.plundered && destCastle.controlledByPlayerId === playerId,
-  );
+  // Rule 25.2.3: In mixed stacks, if human units fail 4+, non-humans in the same stack still roll 3+
+  if (isMixed) {
+    const nonHumanRoll = rollDie(firstRoll.rng, 6);
+    if (nonHumanRoll.value >= 3) {
+      const moved = applyRetreatMovement(
+        stateWithoutDecision.counters,
+        stateWithoutDecision,
+        catalog,
+        playerId,
+        nonHumanIds,
+        destination,
+        decision.targetHex,
+        displacementInfo,
+      );
+      const destNote = moved.insideOwnCastle
+        ? `inside castle at (${destination.col}, ${destination.row})`
+        : `to (${destination.col}, ${destination.row})${moved.displaced && displacementInfo ? ` (displacing allied stack to (${displacementInfo.displacedTo.col}, ${displacementInfo.displacedTo.row}))` : ''}`;
 
-  const nextCounters = { ...stateWithoutDecision.counters };
-  for (const cid of decision.defenderCounterIds) {
-    const c = nextCounters[cid];
-    if (!c) continue;
-    nextCounters[cid] = {
-      ...c,
-      location: { kind: 'hex', col: destination.col, row: destination.row, insideCastle },
-      hasRetreated: true,
+      const partialState: GameState = {
+        ...stateWithoutDecision,
+        rng: nonHumanRoll.rng,
+        counters: moved.counters,
+        log: [
+          ...stateWithoutDecision.log,
+          {
+            id: stateWithoutDecision.nextLogId,
+            round: stateWithoutDecision.round,
+            playerId,
+            stage: 'combat',
+            message: `${state.players[playerId]!.name} partial retreat before combat: humans failed (rolled ${firstRoll.value}, needed 4+), non-humans succeeded (rolled ${nonHumanRoll.value} vs 3+) and retreated ${destNote}.`,
+            ruleRef: '25.2.3',
+          },
+        ],
+        nextLogId: stateWithoutDecision.nextLogId + 1,
+      };
+
+      const remainingCombatDefenders = getOutsideEnemyCombatUnits(
+        partialState,
+        attack.attackerPlayerId,
+        attack.targetHex,
+      );
+      if (remainingCombatDefenders.length > 0) {
+        return ok(executeCombatDiceRoll(partialState, catalog, attack));
+      }
+      return ok(finalizeBattleAndCheckAdvance(partialState, catalog, attack));
+    }
+
+    const failedMixedState: GameState = {
+      ...stateWithoutDecision,
+      rng: nonHumanRoll.rng,
+      log: [
+        ...stateWithoutDecision.log,
+        {
+          id: stateWithoutDecision.nextLogId,
+          round: stateWithoutDecision.round,
+          playerId,
+          stage: 'combat',
+          message: `${state.players[playerId]!.name} failed retreat before combat (humans rolled ${firstRoll.value} vs 4+, non-humans rolled ${nonHumanRoll.value} vs 3+). Battle joined!`,
+          ruleRef: '25.2.3',
+        },
+      ],
+      nextLogId: stateWithoutDecision.nextLogId + 1,
     };
+    return ok(executeCombatDiceRoll(failedMixedState, catalog, attack));
   }
 
-  const retreatedState: GameState = {
+  const failedState: GameState = {
     ...stateWithoutDecision,
-    rng: roll.rng,
-    counters: nextCounters,
+    rng: firstRoll.rng,
     log: [
       ...stateWithoutDecision.log,
       {
@@ -842,14 +1199,13 @@ export function resolveRetreatChoice(
         round: stateWithoutDecision.round,
         playerId,
         stage: 'combat',
-        message: `${state.players[playerId]!.name} retreated before combat (rolled ${roll.value} vs ${threshold}+) to (${destination.col}, ${destination.row}).`,
-        ruleRef: '25.2',
+        message: `${state.players[playerId]!.name} failed retreat before combat (rolled ${firstRoll.value}, needed ${primaryThreshold}+). Battle joined!`,
+        ruleRef: '25.2.2',
       },
     ],
     nextLogId: stateWithoutDecision.nextLogId + 1,
   };
-
-  return ok(finalizeBattleAndCheckAdvance(retreatedState, catalog, attack));
+  return ok(executeCombatDiceRoll(failedState, catalog, attack));
 }
 
 export function resolveCasualtyChoice(
