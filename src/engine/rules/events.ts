@@ -11,7 +11,11 @@ import type {
 import { fail, ok } from '@/engine/types';
 import { nextInt, roll2d6, rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
-import { activateFactionForPlayer, hasEnemyCombatUnitAtHex } from './diplomacy';
+import {
+  activateFactionForPlayer,
+  grantDeactivationGraceIfOccupied,
+  hasEnemyCombatUnitAtHex,
+} from './diplomacy';
 import { getHex, isCastleHex } from '@/engine/map/hex-grid';
 
 /**
@@ -149,6 +153,12 @@ export function rollRandomEvent(
         const confRoll = rollDie(rng, 6);
         rng = confRoll.rng;
         const victimDef = catalog.factions.get(victim.id)!;
+        const gracePlayers = grantDeactivationGraceIfOccupied(
+          nextState,
+          catalog,
+          victim.id,
+          playerId,
+        );
         nextState = {
           ...nextState,
           rng,
@@ -159,6 +169,7 @@ export function rollRandomEvent(
               status: 'confused',
               controllerPlayerId: null,
               confusionUntilRound: state.round + confRoll.value,
+              deactivationGracePlayerIds: gracePlayers,
             },
           },
           turnState: {

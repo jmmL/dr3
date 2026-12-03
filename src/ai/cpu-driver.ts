@@ -16,7 +16,11 @@ import { getPlayerView } from '@/engine/view';
 import { getHex, hasTerrain, hexDistance, isAdjacent } from '@/engine/map/hex-grid';
 import { canEndMovementAtHex, findReachableHexes } from '@/engine/map/pathfinding';
 import { canCounterMoveThisTurn, violatesParanoidRestriction } from '@/engine/rules/movement';
-import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
+import {
+  findUnassignedMandatoryAttackers,
+  getOutsideEnemyCombatUnits,
+  isCounterEligibleToAttack,
+} from '@/engine/rules/combat';
 import { canUnitCrossHexsideForCombat } from '@/engine/map/terrain';
 import { PERSONALITY_IDS } from '@/engine/rules/personalities';
 
@@ -221,6 +225,11 @@ function chooseMovementAction(
     const currentMinDist = Math.min(
       ...enemyTargets.map((t) => hexDistance({ col: origin.col, row: origin.row }, t)),
     );
+    const startKingdom = getHex(catalog.map, origin.col, origin.row)?.kingdom ?? null;
+    const inGraceKingdom = Boolean(
+      startKingdom &&
+        view.factions[startKingdom as FactionId]?.deactivationGracePlayerIds?.includes(cpuId),
+    );
 
     for (const dest of reachable.values()) {
       const destHex = getHex(catalog.map, dest.col, dest.row);
@@ -231,15 +240,18 @@ function chooseMovementAction(
         ...enemyTargets.map((t) => hexDistance({ col: dest.col, row: dest.row }, t)),
       );
       const progress = currentMinDist - newMinDist;
-      if (progress <= 0) continue;
+      const evacuatesGrace = inGraceKingdom && destHex.kingdom !== startKingdom;
+      if (progress <= 0 && !evacuatesGrace) continue;
 
-      let score = progress * 10 + movingGroup.length * 1.5;
+      let score = progress * 10 + movingGroup.length * 1.5 + (evacuatesGrace ? 18 : 0);
 
       // Strongly avoid stepping into neutral kingdom territory (saves -1 diplomatic penalty!)
       let violatesNeutral = false;
       for (const step of dest.path) {
         const sh = getHex(catalog.map, step.col, step.row);
-        if (sh?.kingdom && view.factions[sh.kingdom as FactionId]?.status === 'neutral') {
+        if (!sh?.kingdom) continue;
+        if (inGraceKingdom && sh.kingdom === startKingdom) continue;
+        if (view.factions[sh.kingdom as FactionId]?.status === 'neutral') {
           violatesNeutral = true;
           break;
         }
@@ -301,6 +313,57 @@ function chooseCombatDeclaration(
       if (!view.turnState.attackedHexKeys.includes(k)) {
         enemyHexCoords.set(k, { col: c.location.col, row: c.location.row });
       }
+    }
+  }
+
+  // Rule 25.12.1: If any combat unit in a hex already attacks, assign any remaining eligible units in that hex
+  const mandatoryUnassigned = findUnassignedMandatoryAttackers(proj, catalog, cpuId);
+  if (mandatoryUnassigned.length > 0) {
+    let mandatoryDecl: { attackerCounterIds: CounterId[]; targetHex: HexCoord; advantage: number } | null =
+      null;
+    for (const targetHex of enemyHexCoords.values()) {
+      const targetHexData = getHex(catalog.map, targetHex.col, targetHex.row);
+      if (!targetHexData) continue;
+      const defenders = getOutsideEnemyCombatUnits(proj, cpuId, targetHex);
+      if (defenders.length === 0) continue;
+
+      const attackers: Counter[] = [];
+      for (const c of Object.values(view.counters)) {
+        if (c.ownerPlayerId !== cpuId || c.location.kind !== 'hex') continue;
+        if (!isAdjacent(c.location, targetHex)) continue;
+        if (!isCounterEligibleToAttack(proj, c, cpuId).ok) continue;
+        const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+        if (!fromHexData) continue;
+        if (!canUnitCrossHexsideForCombat(catalog.map, proj, c.type, fromHexData, targetHexData, cpuId)) {
+          continue;
+        }
+        attackers.push(c);
+      }
+
+      const coversMandatory = attackers.some((a) => mandatoryUnassigned.some((m) => m.id === a.id));
+      const combatAttackers = attackers.filter((c) => c.type === 'army' || c.type === 'fleet');
+      if (!coversMandatory || combatAttackers.length === 0) continue;
+
+      const effDef =
+        defenders.length * (hasTerrain(targetHexData, 'mountain_pass') ? 2 : 1) +
+        (hasTerrain(targetHexData, 'mountain') ? 1 : 0);
+      const advantage = combatAttackers.length - effDef;
+      if (!mandatoryDecl || advantage > mandatoryDecl.advantage) {
+        mandatoryDecl = {
+          attackerCounterIds: attackers.map((c) => c.id),
+          targetHex,
+          advantage,
+        };
+      }
+    }
+
+    if (mandatoryDecl) {
+      return {
+        type: 'declareAttack',
+        playerId: cpuId,
+        attackerCounterIds: mandatoryDecl.attackerCounterIds,
+        targetHex: mandatoryDecl.targetHex,
+      };
     }
   }
 
@@ -421,10 +484,15 @@ export function chooseCpuAction(
 
         // Retreat if outnumbered or monarch is exposed to equal/larger force
         if ((attCount > defCount || (hasMonarch && attCount >= defCount)) && pending.legalDestinations.length > 0) {
+          const ownCastleDest = pending.legalDestinations.find(
+            (d) => d.col === pending.targetHex.col && d.row === pending.targetHex.row,
+          );
           const homeCap = catalog.factions.get(view.players[view.viewerPlayerId]!.homeFactionId)!.capitalCoord;
-          const safest = [...pending.legalDestinations].sort(
-            (a, b) => hexDistance(a, homeCap) - hexDistance(b, homeCap),
-          )[0]!;
+          const safest =
+            ownCastleDest ??
+            [...pending.legalDestinations].sort(
+              (a, b) => hexDistance(a, homeCap) - hexDistance(b, homeCap),
+            )[0]!;
           return {
             type: 'resolveRetreatChoice',
             playerId: view.viewerPlayerId,

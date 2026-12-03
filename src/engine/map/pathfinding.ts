@@ -212,6 +212,30 @@ function canPassThroughHex(
 }
 
 /**
+ * Rule 26.3: Checks whether a moving stack qualifies for leader-assisted movement
+ * (initial hop or multi-hop continuation while still stacked with the same monarch).
+ */
+export function canUseLeaderAssistedMovement(movingCounters: readonly Counter[]): Counter | null {
+  const monarch = movingCounters.find((c) => c.type === 'monarch');
+  if (!monarch || movingCounters.length <= 1) return null;
+  const compatible = movingCounters.every((c) =>
+    c.type === 'monarch' ? c.id === monarch.id : c.isMercenary || c.factionId === monarch.factionId,
+  );
+  if (!compatible) return null;
+
+  if (!monarch.hasMoved) {
+    return movingCounters.every((c) => !c.hasMoved) ? monarch : null;
+  }
+
+  const continuingTogether = movingCounters.every(
+    (c) =>
+      c.id === monarch.id ||
+      (c.usedLeaderBonus && (!c.leaderAssistMonarchId || c.leaderAssistMonarchId === monarch.id)),
+  );
+  return continuingTogether ? monarch : null;
+}
+
+/**
  * Computes all legally reachable destination hexes for a stack of counters starting from their shared hex.
  */
 export function findReachableHexes(
@@ -236,19 +260,15 @@ export function findReachableHexes(
   }
 
   // Leader-assisted movement allowance (Rule 26.3): stack with monarch uses monarch's MP & abilities
-  const monarch = movingCounters.find((c) => c.type === 'monarch');
-  const allowLeaderBonus =
-    monarch !== undefined &&
-    movingCounters.every(
-      (c) =>
-        c.type === 'monarch' ||
-        c.isMercenary ||
-        c.factionId === monarch.factionId,
-    ) &&
-    movingCounters.every((c) => !c.hasMoved);
+  const leaderMonarch = canUseLeaderAssistedMovement(movingCounters);
+  const allowLeaderBonus = leaderMonarch !== null;
+  const leaderHomeFactionId =
+    allowLeaderBonus && leaderMonarch.factionId !== 'mercenary'
+      ? leaderMonarch.factionId
+      : undefined;
 
   const budget = allowLeaderBonus
-    ? monarch.movementRemaining
+    ? leaderMonarch.movementRemaining
     : Math.min(...movingCounters.map((c) => c.movementRemaining));
   const freshMove = movingCounters.every((c) => !c.hasMoved);
 
@@ -330,7 +350,8 @@ export function findReachableHexes(
           nextHex,
           playerId,
           current.key === startKey && freshMove,
-          allowLeaderBonus ? monarch.abilities : undefined,
+          allowLeaderBonus ? leaderMonarch.abilities : undefined,
+          leaderHomeFactionId,
         );
         if (!res.passable) {
           passable = false;
@@ -387,7 +408,15 @@ export interface MovementRouteBreakdown {
  */
 export function explainMovementRoute(
   state: Pick<GameState, 'counters' | 'castles'> & {
-    readonly factions: Readonly<Record<string, { readonly status: string }>>;
+    readonly factions: Readonly<
+      Record<
+        string,
+        {
+          readonly status: string;
+          readonly deactivationGracePlayerIds?: readonly PlayerId[];
+        }
+      >
+    >;
   },
   catalog: ReferenceCatalog,
   playerId: PlayerId,
@@ -397,18 +426,14 @@ export function explainMovementRoute(
   if (movingCounters.length === 0) return null;
   const first = movingCounters[0]!;
   if (first.location.kind !== 'hex') return null;
+  const startKingdom = getHex(catalog.map, first.location.col, first.location.row)?.kingdom ?? null;
 
-  const monarch = movingCounters.find((c) => c.type === 'monarch');
-  const allowLeaderBonus =
-    monarch !== undefined &&
-    movingCounters.length > 1 &&
-    movingCounters.every(
-      (c) =>
-        c.type === 'monarch' ||
-        c.isMercenary ||
-        c.factionId === monarch.factionId,
-    ) &&
-    movingCounters.every((c) => !c.hasMoved);
+  const leaderMonarch = canUseLeaderAssistedMovement(movingCounters);
+  const allowLeaderBonus = leaderMonarch !== null;
+  const leaderHomeFactionId =
+    allowLeaderBonus && leaderMonarch.factionId !== 'mercenary'
+      ? leaderMonarch.factionId
+      : undefined;
 
   const nonMonarchs = movingCounters.filter((c) => c.type !== 'monarch');
   const baseMp =
@@ -416,7 +441,7 @@ export function explainMovementRoute(
       ? Math.min(...nonMonarchs.map((c) => c.movementRemaining))
       : Math.min(...movingCounters.map((c) => c.movementRemaining));
   const budget = allowLeaderBonus
-    ? monarch.movementRemaining
+    ? leaderMonarch.movementRemaining
     : Math.min(...movingCounters.map((c) => c.movementRemaining));
   const freshMove = movingCounters.every((c) => !c.hasMoved);
 
@@ -443,7 +468,8 @@ export function explainMovementRoute(
         toHex,
         playerId,
         i === 0 && freshMove,
-        allowLeaderBonus ? monarch.abilities : undefined,
+        allowLeaderBonus ? leaderMonarch.abilities : undefined,
+        leaderHomeFactionId,
       );
       if (!res.passable || !res.breakdown) continue;
       if (
@@ -476,7 +502,15 @@ export function explainMovementRoute(
 
     if (toHex.kingdom) {
       const f = state.factions[toHex.kingdom];
-      if (f && (f.status === 'neutral' || f.status === 'confused') && !seenViolations.has(toHex.kingdom)) {
+      const inGrace =
+        toHex.kingdom === startKingdom &&
+        Boolean(f?.deactivationGracePlayerIds?.includes(playerId));
+      if (
+        !inGrace &&
+        f &&
+        (f.status === 'neutral' || f.status === 'confused') &&
+        !seenViolations.has(toHex.kingdom)
+      ) {
         seenViolations.add(toHex.kingdom);
         borderViolations.push(toHex.kingdom);
       }
@@ -487,7 +521,7 @@ export function explainMovementRoute(
 
   return {
     usesLeaderBonus: allowLeaderBonus,
-    leaderName: allowLeaderBonus ? monarch.name : null,
+    leaderName: allowLeaderBonus ? leaderMonarch.name : null,
     baseMp,
     budget,
     totalCost: destination.cost,
