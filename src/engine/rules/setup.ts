@@ -75,6 +75,7 @@ export function createInitialGameState(
       hand: [],
       victoryPoints: 0,
       eliminated: false,
+      eliminatedRound: null,
       usedAssassination: false,
       duelledPlayerIds: [],
     };
@@ -108,6 +109,7 @@ export function createInitialGameState(
         permanentlyBanishedPlayerIds: [],
         ambassadorRecoveryRound: null,
         confusionUntilRound: null,
+        forcedPeaceUntilRound: null,
         blackmailedByPlayerId: null,
         curedByPlayerId: null,
         deactivationGracePlayerIds: [],
@@ -125,6 +127,7 @@ export function createInitialGameState(
         permanentlyBanishedPlayerIds: [],
         ambassadorRecoveryRound: null,
         confusionUntilRound: null,
+        forcedPeaceUntilRound: null,
         blackmailedByPlayerId: null,
         curedByPlayerId: null,
         deactivationGracePlayerIds: [],
@@ -149,6 +152,7 @@ export function createInitialGameState(
       isPort: hasTerrain(hex, 'port'),
       plundered: false,
       controlledByPlayerId: ownerPlayerId,
+      occupiedRoyalContestedRound: null,
     };
   }
 
@@ -201,6 +205,7 @@ export function createInitialGameState(
           leaderAssistMonarchId: null,
           transportedThisTurn: false,
           madeSiegeAttackThisTurn: false,
+          sortiedThisTurn: false,
           cannotActUntilRound: null,
         };
       }
@@ -241,6 +246,7 @@ export function createInitialGameState(
       leaderAssistMonarchId: null,
       transportedThisTurn: false,
       madeSiegeAttackThisTurn: false,
+      sortiedThisTurn: false,
       cannotActUntilRound: null,
     };
   }
@@ -267,6 +273,7 @@ export function createInitialGameState(
       leaderAssistMonarchId: null,
       transportedThisTurn: false,
       madeSiegeAttackThisTurn: false,
+      sortiedThisTurn: false,
       cannotActUntilRound: null,
     };
   }
@@ -283,6 +290,9 @@ export function createInitialGameState(
     schemaVersion: STATE_SCHEMA_VERSION,
     revision: 0,
     rng,
+    options: {
+      allowPlayerReentry: config.options?.allowPlayerReentry ?? false,
+    },
     phase,
     round: 1,
     roundOrder: roundOrderDraw.value,

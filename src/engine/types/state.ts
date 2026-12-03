@@ -53,6 +53,7 @@ export interface Counter {
   readonly leaderAssistMonarchId?: CounterId | null;
   readonly transportedThisTurn: boolean;
   readonly madeSiegeAttackThisTurn: boolean;
+  readonly sortiedThisTurn?: boolean;
   readonly cannotActUntilRound: number | null;
 }
 
@@ -67,6 +68,7 @@ export interface CastleState {
   readonly isPort: boolean;
   readonly plundered: boolean;
   readonly controlledByPlayerId: PlayerId | null;
+  readonly occupiedRoyalContestedRound?: number | null;
 }
 
 export type FactionStatus = 'player' | 'neutral' | 'allied' | 'confused' | 'eliminated';
@@ -82,6 +84,7 @@ export interface FactionState {
   readonly permanentlyBanishedPlayerIds: readonly PlayerId[];
   readonly ambassadorRecoveryRound: number | null;
   readonly confusionUntilRound: number | null;
+  readonly forcedPeaceUntilRound?: number | null;
   readonly blackmailedByPlayerId: PlayerId | null;
   readonly curedByPlayerId: PlayerId | null;
   readonly deactivationGracePlayerIds?: readonly PlayerId[];
@@ -95,6 +98,7 @@ export interface PlayerState {
   readonly hand: readonly CardId[];
   readonly victoryPoints: number;
   readonly eliminated: boolean;
+  readonly eliminatedRound?: number | null;
   readonly usedAssassination: boolean;
   readonly duelledPlayerIds: readonly PlayerId[];
 }
@@ -129,6 +133,8 @@ export interface TurnStepState {
   readonly badOmensFactionId: FactionId | null;
   readonly deactivatedFactionIds: readonly FactionId[];
   readonly resolvedSiegeCastleIds: readonly CastleId[];
+  readonly sortiedCastleIds?: readonly CastleId[];
+  readonly forcedPeaceRolledFactionIds?: readonly FactionId[];
   readonly declarationsClosed: boolean;
   readonly declaredAttacks: readonly DeclaredAttack[];
   readonly attackedHexKeys: readonly string[];
@@ -202,6 +208,23 @@ export type PendingDecision =
       readonly attackId: string;
       readonly targetHex: HexCoord;
       readonly eligibleCounterIds: readonly CounterId[];
+      readonly reliefCastleId?: CastleId;
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'prisoner_capture_choice';
+      readonly playerId: PlayerId;
+      readonly monarchId: CounterId;
+      readonly factionId: FactionId;
+      readonly ruleRef: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'player_reentry_vote';
+      readonly playerId: PlayerId;
+      readonly eliminatedPlayerId: PlayerId;
+      readonly remainingVoterIds: readonly PlayerId[];
       readonly ruleRef: string;
     };
 
@@ -218,10 +241,15 @@ export interface GameOverSummary {
   readonly winnerIds: readonly PlayerId[];
 }
 
+export interface GameOptions {
+  readonly allowPlayerReentry: boolean;
+}
+
 export interface GameState {
   readonly schemaVersion: typeof STATE_SCHEMA_VERSION;
   readonly revision: number;
   readonly rng: RngState;
+  readonly options?: GameOptions;
   readonly phase: 'setup' | 'playing' | 'gameover';
   readonly round: number;
   readonly roundOrder: readonly PlayerId[];
@@ -253,6 +281,7 @@ export interface PlayerConfig {
 export interface GameSetupConfig {
   readonly seed: string;
   readonly players: readonly PlayerConfig[];
+  readonly options?: Partial<GameOptions>;
 }
 
 export type DiplomacyFunctionKind = 'activate' | 'deactivate' | 'assassinate' | 'duel';
@@ -282,6 +311,11 @@ export type GameAction =
   | { readonly type: 'skipDiplomacy'; readonly playerId: PlayerId }
   | { readonly type: 'declareSiege'; readonly playerId: PlayerId; readonly castleId: CastleId }
   | { readonly type: 'resolveSiege'; readonly playerId: PlayerId; readonly castleId: CastleId }
+  | { readonly type: 'declareSiegeSortie'; readonly playerId: PlayerId; readonly castleId: CastleId }
+  | { readonly type: 'attemptForcedPeace'; readonly playerId: PlayerId; readonly targetFactionId: FactionId }
+  | { readonly type: 'executePrisoner'; readonly playerId: PlayerId; readonly monarchId: CounterId }
+  | { readonly type: 'resolvePrisonerCaptureChoice'; readonly playerId: PlayerId; readonly execute: boolean }
+  | { readonly type: 'resolvePlayerReentryVote'; readonly playerId: PlayerId; readonly approve: boolean }
   | {
       readonly type: 'moveCounters';
       readonly playerId: PlayerId;
@@ -320,6 +354,8 @@ export type GameAction =
       readonly type: 'resolveAdvanceChoice';
       readonly playerId: PlayerId;
       readonly counterIds: readonly CounterId[];
+      readonly enterReliefCastle?: boolean;
+      readonly reliefInsideCastle?: boolean;
     }
   | { readonly type: 'advanceStage'; readonly playerId: PlayerId }
   | { readonly type: 'endPlayerTurn'; readonly playerId: PlayerId };
@@ -331,6 +367,7 @@ export type GameAction =
 export interface PlayerView {
   readonly viewerPlayerId: PlayerId;
   readonly revision: number;
+  readonly options?: GameOptions;
   readonly phase: GameState['phase'];
   readonly round: number;
   readonly roundOrder: readonly PlayerId[];
@@ -374,6 +411,8 @@ export function createFreshTurnStepState(): TurnStepState {
     badOmensFactionId: null,
     deactivatedFactionIds: [],
     resolvedSiegeCastleIds: [],
+    sortiedCastleIds: [],
+    forcedPeaceRolledFactionIds: [],
     declarationsClosed: false,
     declaredAttacks: [],
     attackedHexKeys: [],

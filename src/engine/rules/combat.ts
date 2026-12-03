@@ -7,6 +7,7 @@ import type {
   GameState,
   HexCoord,
   PlayerId,
+  PlayerState,
   ReferenceCatalog,
   VpAwardRecord,
 } from '@/engine/types';
@@ -21,7 +22,7 @@ import { canEndMovementAtHex, getCountersAtHex } from '@/engine/map/pathfinding'
 import { rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
 import { explainPersonalityCombatModifier } from './personalities';
-import { resolveMonarchFateRoll } from './siege';
+import { resolveMonarchFateRoll, hasCastawayMonarchPenalty } from './siege';
 import { hasEnemyCombatUnitAtHex } from './diplomacy';
 
 export function getOutsideEnemyCombatUnits(
@@ -170,8 +171,29 @@ export function declareAttack(
     resolved: false,
   };
 
+  // Rule 17.13.6: Attacking occupying enemy forces in a plundered royal castle marks it contested
+  let nextCastles = state.castles;
+  const targetCastle = targetHexData.cityId ? state.castles[targetHexData.cityId] : undefined;
+  if (
+    targetCastle &&
+    targetCastle.isRoyal &&
+    targetCastle.plundered &&
+    targetCastle.controlledByPlayerId === defenderPlayerId &&
+    state.factions[targetCastle.originalFactionId]?.status === 'allied' &&
+    state.factions[targetCastle.originalFactionId]?.controllerPlayerId === playerId
+  ) {
+    nextCastles = {
+      ...state.castles,
+      [targetCastle.id]: {
+        ...targetCastle,
+        occupiedRoyalContestedRound: state.round,
+      },
+    };
+  }
+
   return ok({
     ...state,
+    castles: nextCastles,
     revision: state.revision + 1,
     turnState: {
       ...state.turnState,
@@ -463,6 +485,7 @@ function eliminateCounters(
 ): { readonly state: GameState; readonly fateNotes: string[]; readonly vpAwards: VpAwardRecord[] } {
   const nextCounters = { ...state.counters };
   const affectedHexKeys = new Set<string>();
+  const adriftMonarchIds: CounterId[] = [];
 
   for (const id of counterIds) {
     const c = nextCounters[id];
@@ -475,15 +498,19 @@ function eliminateCounters(
       ownerPlayerId: c.isMercenary ? null : c.ownerPlayerId,
       location: c.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
     };
-    // Eliminate cargo aboard destroyed fleet (Rule 25.6.1)
+    // Eliminate combat cargo aboard destroyed fleet (Rule 25.6.1); monarchs roll Adrift at Sea fate (Rule 27)
     if (c.type === 'fleet') {
       for (const passenger of Object.values(nextCounters)) {
         if (passenger.location.kind === 'aboardFleet' && passenger.location.fleetId === id) {
-          nextCounters[passenger.id] = {
-            ...passenger,
-            ownerPlayerId: passenger.isMercenary ? null : passenger.ownerPlayerId,
-            location: passenger.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
-          };
+          if (passenger.type === 'monarch') {
+            adriftMonarchIds.push(passenger.id);
+          } else {
+            nextCounters[passenger.id] = {
+              ...passenger,
+              ownerPlayerId: passenger.isMercenary ? null : passenger.ownerPlayerId,
+              location: passenger.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
+            };
+          }
         }
       }
     }
@@ -492,6 +519,16 @@ function eliminateCounters(
   let nextState: GameState = { ...state, counters: nextCounters };
   const fateNotes: string[] = [];
   const vpAwards: VpAwardRecord[] = [];
+
+  // Rule 27.1-27.3: Monarchs aboard destroyed fleets roll Leader Fate (surviving -> Isle of Fright)
+  for (const mid of adriftMonarchIds) {
+    const res = resolveMonarchFateRoll(nextState, catalog, mid, opposingPlayerId, {
+      adriftAtSea: true,
+    });
+    nextState = res.state;
+    if (res.summary) fateNotes.push(res.summary);
+    if (res.vpAward) vpAwards.push(res.vpAward);
+  }
 
   // Rule 26.6.1.1: Any monarch stacked in a hex where friendly units were lost in combat rolls Leader Fate
   for (const hKey of affectedHexKeys) {
@@ -558,8 +595,40 @@ function finalizeBattleAndCheckAdvance(
         })
       : [];
 
+  const reliefCastle = Object.values(state.castles).find(
+    (cas) =>
+      !cas.plundered &&
+      cas.controlledByPlayerId === attack.attackerPlayerId &&
+      Boolean(state.activeSieges[cas.id]) &&
+      isAdjacent(attack.targetHex, cas),
+  );
+  const reliefHexData = reliefCastle
+    ? getHex(catalog.map, reliefCastle.col, reliefCastle.row)
+    : undefined;
+
   let nextPending = state.pendingDecisions;
   if (remainingDefenders.length === 0 && survivingAttackers.length > 0) {
+    const canRelieveViaTarget = Boolean(
+      reliefCastle &&
+        reliefHexData &&
+        targetHexData &&
+        survivingAttackers.some((id) => {
+          const c = nextCounters[id];
+          if (!c || c.location.kind !== 'hex') return false;
+          if (c.location.col === reliefCastle.col && c.location.row === reliefCastle.row) {
+            return false;
+          }
+          return canUnitRetreatAcrossHexside(
+            catalog.map,
+            state,
+            c.type,
+            targetHexData,
+            reliefHexData,
+            attack.attackerPlayerId,
+          );
+        }),
+    );
+
     nextPending = [
       {
         id: `combat:advance:${attack.id}`,
@@ -568,10 +637,44 @@ function finalizeBattleAndCheckAdvance(
         attackId: attack.id,
         targetHex: attack.targetHex,
         eligibleCounterIds: survivingAttackers,
-        ruleRef: '25.13',
+        ...(canRelieveViaTarget && reliefCastle ? { reliefCastleId: reliefCastle.id } : {}),
+        ruleRef: canRelieveViaTarget ? '17.12.2' : '25.13',
       },
       ...nextPending,
     ];
+  } else if (remainingDefenders.length > 0 && reliefCastle && reliefHexData) {
+    // Rule 17.12.1: Relieving force adjacent to besieged castle may enter castle even if besiegers weren't wiped
+    const directReliefIds = attack.attackerCounterIds.filter((id) => {
+      const c = nextCounters[id];
+      if (!c || c.location.kind !== 'hex') return false;
+      if (c.location.col === reliefCastle.col && c.location.row === reliefCastle.row) return false;
+      if (!isAdjacent(c.location, reliefCastle)) return false;
+      const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+      if (!fromHexData) return false;
+      return canUnitRetreatAcrossHexside(
+        catalog.map,
+        state,
+        c.type,
+        fromHexData,
+        reliefHexData,
+        attack.attackerPlayerId,
+      );
+    });
+    if (directReliefIds.length > 0) {
+      nextPending = [
+        {
+          id: `combat:relief:${attack.id}`,
+          kind: 'combat_advance_choice',
+          playerId: attack.attackerPlayerId,
+          attackId: attack.id,
+          targetHex: { col: reliefCastle.col, row: reliefCastle.row },
+          eligibleCounterIds: directReliefIds,
+          reliefCastleId: reliefCastle.id,
+          ruleRef: '17.12.1',
+        },
+        ...nextPending,
+      ];
+    }
   }
 
   return {
@@ -597,6 +700,8 @@ export interface CombatMathBreakdown {
   readonly attackerPersonalityNotes: readonly string[];
   readonly defenderPersonalityMod: number;
   readonly defenderPersonalityNotes: readonly string[];
+  readonly attackerCastawayPenalty: number;
+  readonly defenderCastawayPenalty: number;
   readonly totalAttackerMod: number;
   readonly totalDefenderMod: number;
 }
@@ -605,7 +710,9 @@ export interface CombatMathBreakdown {
  * Glass-Box combat modifier breakdown (compatible with both GameState and PlayerView).
  */
 export function computeCombatMath(
-  state: Pick<GameState, 'counters' | 'factions'>,
+  state: Pick<GameState, 'counters' | 'factions'> & {
+    readonly players: Readonly<Record<PlayerId, Pick<PlayerState, 'homeFactionId'>>>;
+  },
   catalog: ReferenceCatalog,
   attackerCounterIds: readonly CounterId[],
   targetHex: HexCoord,
@@ -654,6 +761,18 @@ export function computeCombatMath(
     state,
     allDefendersAtHex.map((c) => c.id),
   );
+  const attackerCastawayPenalty = hasCastawayMonarchPenalty(
+    state,
+    attackingCombat.map((c) => c.id),
+  )
+    ? -1
+    : 0;
+  const defenderCastawayPenalty = hasCastawayMonarchPenalty(
+    state,
+    defendingCombat.map((c) => c.id),
+  )
+    ? -1
+    : 0;
 
   return {
     attackerUnitCount: attStrength,
@@ -667,8 +786,11 @@ export function computeCombatMath(
     attackerPersonalityNotes: attPers.notes,
     defenderPersonalityMod: defPers.total,
     defenderPersonalityNotes: defPers.notes,
-    totalAttackerMod: ratioAttackerMod + attPers.total,
-    totalDefenderMod: ratioDefenderMod + mountainDefenderBonus + defPers.total,
+    attackerCastawayPenalty,
+    defenderCastawayPenalty,
+    totalAttackerMod: ratioAttackerMod + attPers.total + attackerCastawayPenalty,
+    totalDefenderMod:
+      ratioDefenderMod + mountainDefenderBonus + defPers.total + defenderCastawayPenalty,
   };
 }
 
@@ -727,10 +849,12 @@ function executeCombatDiceRoll(
     ...(math.mountainPassDoubled ? ['2× pass'] : []),
     ...(math.mountainDefenderBonus > 0 ? ['+1 mountain'] : []),
     ...(math.ratioDefenderMod > 0 ? [`+${math.ratioDefenderMod} ratio`] : []),
+    ...(math.defenderCastawayPenalty < 0 ? ['Castaway monarch (-1)'] : []),
     ...math.defenderPersonalityNotes,
   ];
   const attDetailParts = [
     ...(math.ratioAttackerMod > 0 ? [`+${math.ratioAttackerMod} ratio`] : []),
+    ...(math.attackerCastawayPenalty < 0 ? ['Castaway monarch (-1)'] : []),
     ...math.attackerPersonalityNotes,
   ];
   const attDetail = attDetailParts.length > 0 ? ` [${attDetailParts.join(', ')}]` : '';
@@ -1296,6 +1420,8 @@ export function resolveAdvanceChoice(
   catalog: ReferenceCatalog,
   playerId: PlayerId,
   counterIds: readonly CounterId[],
+  enterReliefCastle?: boolean,
+  reliefInsideCastle?: boolean,
 ): DomainResult<GameState> {
   const decision = state.pendingDecisions[0];
   if (!decision || decision.kind !== 'combat_advance_choice') {
@@ -1310,6 +1436,89 @@ export function resolveAdvanceChoice(
     if (!decision.eligibleCounterIds.includes(id)) {
       return fail(`Unit "${id}" is not eligible to advance into (${decision.targetHex.col}, ${decision.targetHex.row}).`, '25.13');
     }
+  }
+
+  const reliefCastle =
+    decision.reliefCastleId ? state.castles[decision.reliefCastleId] : undefined;
+  const isDirectReliefTarget = Boolean(
+    reliefCastle &&
+      decision.targetHex.col === reliefCastle.col &&
+      decision.targetHex.row === reliefCastle.row,
+  );
+  const useReliefAdvance = Boolean(
+    unique.length > 0 && reliefCastle && (enterReliefCastle || isDirectReliefTarget),
+  );
+
+  if (useReliefAdvance && reliefCastle) {
+    if (reliefCastle.plundered || reliefCastle.controlledByPlayerId !== playerId) {
+      return fail('Relief castle is no longer an intact friendly castle.', '17.12');
+    }
+    const midHexData = getHex(catalog.map, decision.targetHex.col, decision.targetHex.row);
+    const reliefHexData = getHex(catalog.map, reliefCastle.col, reliefCastle.row);
+    if (!midHexData || !reliefHexData) {
+      return fail('Invalid relief castle hex.', '17.12');
+    }
+    const advancingCounters = unique.map((id) => state.counters[id]!);
+    for (const c of advancingCounters) {
+      if (c.location.kind !== 'hex') {
+        return fail('Advancing unit is not on the map.', '17.12');
+      }
+      const fromHexData = getHex(catalog.map, c.location.col, c.location.row);
+      if (!fromHexData) {
+        return fail('Invalid origin hex for advancing unit.', '17.12');
+      }
+      const legal = isDirectReliefTarget
+        ? canUnitRetreatAcrossHexside(catalog.map, state, c.type, fromHexData, reliefHexData, playerId)
+        : canUnitRetreatAcrossHexside(catalog.map, state, c.type, fromHexData, midHexData, playerId) &&
+          canUnitRetreatAcrossHexside(catalog.map, state, c.type, midHexData, reliefHexData, playerId);
+      if (!legal) {
+        return fail(`${c.name} cannot cross terrain/castle boundaries to relieve ${reliefCastle.name}.`, '17.12');
+      }
+    }
+    const canStack = canEndMovementAtHex(
+      state,
+      playerId,
+      advancingCounters,
+      reliefCastle.col,
+      reliefCastle.row,
+    );
+    if (!canStack.ok) {
+      return fail(canStack.reason ?? 'Selected advancing units cannot legally stack in that castle.', '24.2');
+    }
+
+    const inside = reliefInsideCastle ?? true;
+    const nextCounters = { ...state.counters };
+    for (const id of unique) {
+      const c = nextCounters[id]!;
+      nextCounters[id] = {
+        ...c,
+        location: {
+          kind: 'hex',
+          col: reliefCastle.col,
+          row: reliefCastle.row,
+          insideCastle: inside,
+        },
+      };
+    }
+
+    return ok({
+      ...state,
+      revision: state.revision + 1,
+      counters: nextCounters,
+      pendingDecisions: state.pendingDecisions.slice(1),
+      log: [
+        ...state.log,
+        {
+          id: state.nextLogId,
+          round: state.round,
+          playerId,
+          stage: 'combat',
+          message: `${state.players[playerId]!.name} advanced ${unique.length} unit(s) to relieve ${reliefCastle.name} (${inside ? 'inside' : 'outside'}).`,
+          ruleRef: '17.12',
+        },
+      ],
+      nextLogId: state.nextLogId + 1,
+    });
   }
 
   const targetHexData = getHex(catalog.map, decision.targetHex.col, decision.targetHex.row);
@@ -1357,7 +1566,7 @@ export function resolveAdvanceChoice(
           unique.length === 0
             ? `${state.players[playerId]!.name} declined to advance into (${decision.targetHex.col}, ${decision.targetHex.row}).`
             : `${state.players[playerId]!.name} advanced ${unique.length} unit(s) into (${decision.targetHex.col}, ${decision.targetHex.row}).`,
-        ruleRef: '25.13',
+        ruleRef: decision.ruleRef === '17.8.4.6' ? '17.8.4.6' : '25.13',
       },
     ],
     nextLogId: state.nextLogId + 1,

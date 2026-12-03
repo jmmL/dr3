@@ -85,6 +85,11 @@ export const CounterChitLayer: React.FC<CounterChitLayerProps> = ({
     [view.castles],
   );
 
+  const castaways = useMemo(
+    () => Object.values(view.counters).filter((c) => c.location.kind === 'castaway'),
+    [view.counters],
+  );
+
   const siegeList = useMemo(
     () =>
       Object.values(view.activeSieges)
@@ -249,6 +254,24 @@ export const CounterChitLayer: React.FC<CounterChitLayerProps> = ({
                 </text>
               </g>
             )}
+          </g>
+        );
+      })}
+
+      {castaways.map((monarch, idx) => {
+        if (monarch.location.kind !== 'castaway') return null;
+        const center = mapHexCenter(monarch.location.col, monarch.location.row, cal);
+        const offset = idx * 14;
+        return (
+          <g
+            key={`castaway-${monarch.id}`}
+            data-testid={`castaway-${monarch.id}`}
+            transform={`translate(${center.x + offset}, ${center.y - 12})`}
+          >
+            <rect x={-20} y={-9} width={40} height={16} rx={3} fill="#78350f" stroke="#fbbf24" strokeWidth={1.3} />
+            <text x={0} y={2.5} textAnchor="middle" fontSize={7.5} fontWeight={700} fill="#fef3c7">
+              CASTAWAY
+            </text>
           </g>
         );
       })}

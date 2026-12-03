@@ -17,12 +17,51 @@ import {
   hasEnemyCombatUnitAtHex,
 } from './diplomacy';
 import { getHex, isCastleHex } from '@/engine/map/hex-grid';
+import { ISLE_OF_FRIGHT_COORD } from '@/engine/map/terrain';
 
 /**
- * Lists all friendly castle/port hexes where `playerId` may deploy mercenary reinforcements (Rule 8.3.4-8.3.5).
+ * Non-castle port hexes on the Basic Game map: Freeport (13, 20) and Bartertown (23, 25) (Rule 20.3-20.4).
+ */
+export const NON_CASTLE_PORT_COORDS: readonly HexCoord[] = [
+  { col: 13, row: 20 },
+  { col: 23, row: 25 },
+];
+
+/**
+ * Rule 20.2.4 & 20.3.3: Fleets are sheltered from Storms if in a friendly non-plundered castle-port
+ * (unlimited capacity) or in a non-castle port (Freeport/Bartertown) when only 1 fleet is present.
+ */
+export function isFleetShelteredFromStorm(
+  state: Pick<GameState, 'counters' | 'castles'>,
+  fleet: Counter,
+): boolean {
+  if (fleet.type !== 'fleet' || fleet.location.kind !== 'hex' || !fleet.ownerPlayerId) {
+    return false;
+  }
+  const { col, row } = fleet.location;
+  const castle = Object.values(state.castles).find((c) => c.col === col && c.row === row);
+  if (castle && castle.isPort && !castle.plundered && castle.controlledByPlayerId === fleet.ownerPlayerId) {
+    return true;
+  }
+  const isNonCastlePort = NON_CASTLE_PORT_COORDS.some((p) => p.col === col && p.row === row);
+  if (isNonCastlePort) {
+    const fleetCountHere = Object.values(state.counters).filter(
+      (c) =>
+        c.type === 'fleet' &&
+        c.location.kind === 'hex' &&
+        c.location.col === col &&
+        c.location.row === row,
+    ).length;
+    return fleetCountHere === 1;
+  }
+  return false;
+}
+
+/**
+ * Lists all friendly castle/port hexes where `playerId` may deploy mercenary reinforcements (Rules 8.3.4-8.3.5, 20.4).
  */
 export function listFriendlyMercenaryPlacementHexes(
-  state: GameState,
+  state: Pick<GameState, 'counters' | 'castles' | 'activeSieges'>,
   playerId: PlayerId,
   forFleet: boolean,
 ): HexCoord[] {
@@ -34,6 +73,13 @@ export function listFriendlyMercenaryPlacementHexes(
     const coord = { col: castle.col, row: castle.row };
     if (hasEnemyCombatUnitAtHex(state, playerId, coord)) continue;
     result.push(coord);
+  }
+  if (forFleet) {
+    for (const portCoord of NON_CASTLE_PORT_COORDS) {
+      if (result.some((h) => h.col === portCoord.col && h.row === portCoord.row)) continue;
+      if (hasEnemyCombatUnitAtHex(state, playerId, portCoord)) continue;
+      result.push(portCoord);
+    }
   }
   return result;
 }
@@ -79,17 +125,61 @@ export function listEligibleRegularReplacements(
 }
 
 /**
- * Lists mercenary reserve counters (armies and/or fleets if player has a friendly port).
+ * Lists enemy-owned mercenary units on the map that may be stolen when the reserve pool of that type is empty (Rule 9.4).
+ * Excludes fleets currently carrying passengers aboard (Rule 9.4.4).
+ */
+export function listStealableEnemyMercenaries(
+  state: Pick<GameState, 'counters' | 'castles' | 'activeSieges'>,
+  playerId: PlayerId,
+  requiredType: 'army' | 'fleet' | 'any' = 'any',
+): CounterId[] {
+  const hasCastle = listFriendlyMercenaryPlacementHexes(state, playerId, false).length > 0;
+  const hasPort = listFriendlyMercenaryPlacementHexes(state, playerId, true).length > 0;
+  if (!hasCastle && !hasPort) return [];
+
+  const reserveArmyExists = Object.values(state.counters).some(
+    (c) => c.isMercenary && c.type === 'army' && c.location.kind === 'reserve',
+  );
+  const reserveFleetExists = Object.values(state.counters).some(
+    (c) => c.isMercenary && c.type === 'fleet' && c.location.kind === 'reserve',
+  );
+
+  const loadedFleetIds = new Set<CounterId>();
+  for (const c of Object.values(state.counters)) {
+    if (c.location.kind === 'aboardFleet') {
+      loadedFleetIds.add(c.location.fleetId);
+    }
+  }
+
+  return Object.values(state.counters)
+    .filter((c) => {
+      if (!c.isMercenary || c.location.kind !== 'hex') return false;
+      if (c.ownerPlayerId === null || c.ownerPlayerId === playerId) return false;
+      if (c.type === 'army') {
+        if (requiredType === 'fleet' || reserveArmyExists || !hasCastle) return false;
+        return true;
+      }
+      if (c.type === 'fleet') {
+        if (requiredType === 'army' || reserveFleetExists || !hasPort) return false;
+        return !loadedFleetIds.has(c.id);
+      }
+      return false;
+    })
+    .map((c) => c.id);
+}
+
+/**
+ * Lists mercenary reserve counters (and stealable enemy mercenaries of any type whose reserve pool is depleted, Rule 9.4).
  */
 export function listEligibleMercenaryReserves(
-  state: GameState,
+  state: Pick<GameState, 'counters' | 'castles' | 'activeSieges'>,
   playerId: PlayerId,
 ): CounterId[] {
   const hasCastle = listFriendlyMercenaryPlacementHexes(state, playerId, false).length > 0;
   const hasPort = listFriendlyMercenaryPlacementHexes(state, playerId, true).length > 0;
   if (!hasCastle && !hasPort) return [];
 
-  return Object.values(state.counters)
+  const reserveIds = Object.values(state.counters)
     .filter((c) => {
       if (!c.isMercenary || c.location.kind !== 'reserve') return false;
       if (c.type === 'army') return hasCastle;
@@ -97,6 +187,9 @@ export function listEligibleMercenaryReserves(
       return false;
     })
     .map((c) => c.id);
+
+  const stealableIds = listStealableEnemyMercenaries(state, playerId, 'any');
+  return [...reserveIds, ...stealableIds];
 }
 
 /**
@@ -184,16 +277,20 @@ export function rollRandomEvent(
 
     case 3: {
       eventName = 'Storms';
-      const eligibleFleets = Object.values(state.counters)
-        .filter(
-          (c) =>
-            c.ownerPlayerId === playerId &&
-            c.type === 'fleet' &&
-            c.location.kind === 'hex',
-        )
+      const activeFleets = Object.values(state.counters).filter(
+        (c) =>
+          c.ownerPlayerId === playerId &&
+          c.type === 'fleet' &&
+          c.location.kind === 'hex',
+      );
+      const eligibleFleets = activeFleets
+        .filter((c) => !isFleetShelteredFromStorm(state, c))
         .map((c) => c.id);
       if (eligibleFleets.length === 0) {
-        detail = 'You control no active fleets — treated as No Event.';
+        detail =
+          activeFleets.length > 0
+            ? 'All your fleets are safely sheltered in port — treated as No Event.'
+            : 'You control no active fleets — treated as No Event.';
       } else {
         detail = 'Choose one of your fleets to eliminate.';
         nextState = {
@@ -470,15 +567,28 @@ export function resolveEventLoss(
     },
   };
 
-  // If an eliminated fleet carried passengers, eliminate cargo per Rule 25.6.1
+  // If an eliminated fleet carried passengers: combat units eliminate per 25.6.1, monarchs wash ashore on Isle of Fright (Rule 27.3)
+  const castawayNotes: string[] = [];
   if (counter.type === 'fleet') {
     for (const c of Object.values(state.counters)) {
       if (c.location.kind === 'aboardFleet' && c.location.fleetId === counterId) {
-        nextCounters[c.id] = {
-          ...c,
-          ownerPlayerId: c.isMercenary ? null : c.ownerPlayerId,
-          location: c.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
-        };
+        if (c.type === 'monarch') {
+          nextCounters[c.id] = {
+            ...c,
+            location: {
+              kind: 'castaway',
+              col: ISLE_OF_FRIGHT_COORD.col,
+              row: ISLE_OF_FRIGHT_COORD.row,
+            },
+          };
+          castawayNotes.push(`${c.name} washed ashore on Isle of Fright (${ISLE_OF_FRIGHT_COORD.col}, ${ISLE_OF_FRIGHT_COORD.row}).`);
+        } else {
+          nextCounters[c.id] = {
+            ...c,
+            ownerPlayerId: c.isMercenary ? null : c.ownerPlayerId,
+            location: c.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
+          };
+        }
       }
     }
   }
@@ -495,7 +605,7 @@ export function resolveEventLoss(
         round: state.round,
         playerId,
         stage: state.stage,
-        message: `${decision.eventName}: ${counter.name} was eliminated.`,
+        message: `${decision.eventName}: ${counter.name} was eliminated.${castawayNotes.length > 0 ? ` ${castawayNotes.join(' ')}` : ''}`,
         ruleRef: decision.ruleRef,
       },
     ],
@@ -542,6 +652,7 @@ export function resolveEventReplacement(
 
   let updatedCounter: Counter;
   let logText: string;
+  let effectiveRuleRef = decision.ruleRef;
 
   if (choice.kind === 'regular') {
     if (!decision.allowRegular) {
@@ -574,9 +685,13 @@ export function resolveEventReplacement(
     }
     const mercs = listEligibleMercenaryReserves(state, playerId);
     if (!mercs.includes(choice.counterId)) {
-      return fail('Selected mercenary counter is not available in reserve.', '8.3.4');
+      return fail('Selected mercenary counter is not eligible for placement.', '8.3.4');
     }
     const c = state.counters[choice.counterId]!;
+    const wasStolenFrom =
+      c.location.kind !== 'reserve' && c.ownerPlayerId && c.ownerPlayerId !== playerId
+        ? state.players[c.ownerPlayerId]?.name
+        : undefined;
     const legalHexes = listFriendlyMercenaryPlacementHexes(state, playerId, c.type === 'fleet');
     const valid = legalHexes.some((h) => h.col === choice.col && h.row === choice.row);
     if (!valid) {
@@ -595,9 +710,16 @@ export function resolveEventReplacement(
       movementRemaining: c.movementAllowance,
       hasMoved: false,
       hasAttacked: false,
+      hasRetreated: false,
+      sortiedThisTurn: false,
       cannotActUntilRound: null,
     };
-    logText = `${decision.eventName}: deployed ${c.name} at (${choice.col}, ${choice.row}).`;
+    if (wasStolenFrom) {
+      effectiveRuleRef = '9.4';
+      logText = `${decision.eventName}: hired ${c.name} away from ${wasStolenFrom} and deployed at (${choice.col}, ${choice.row}).`;
+    } else {
+      logText = `${decision.eventName}: deployed ${c.name} at (${choice.col}, ${choice.row}).`;
+    }
   }
 
   const nextCounters = { ...state.counters, [updatedCounter.id]: updatedCounter };
@@ -625,7 +747,7 @@ export function resolveEventReplacement(
         playerId,
         stage: state.stage,
         message: logText,
-        ruleRef: decision.ruleRef,
+        ruleRef: effectiveRuleRef,
       },
     ],
     nextLogId: state.nextLogId + 1,

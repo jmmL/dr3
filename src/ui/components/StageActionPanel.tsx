@@ -12,8 +12,11 @@ import {
   type ReachableDestination,
 } from '@/engine/map/pathfinding';
 import { computeSiegeMath } from '@/engine/rules/siege';
+import { getHex } from '@/engine/map/hex-grid';
+import { ISLE_OF_FRIGHT_COORD, isPortHex } from '@/engine/map/terrain';
 import { PendingDecisionPanel } from './PendingDecisionPanel';
 import { DiplomacyPanel } from './DiplomacyPanel';
+import { SiegeStagePanel } from './SiegeStagePanel';
 import { CombatStagePanel } from './CombatStagePanel';
 
 interface StageActionPanelProps {
@@ -171,81 +174,13 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
   }
 
   if (view.stage === 'siegeResolution') {
-    const mySieges = Object.values(view.activeSieges).filter(
-      (s) =>
-        s.besiegerPlayerId === humanPlayerId &&
-        !view.turnState.resolvedSiegeCastleIds.includes(s.castleId),
-    );
-    const latestSiegeLog = [...view.log]
-      .reverse()
-      .find((entry) => entry.round === view.round && entry.stage === 'siegeResolution');
     return (
-      <section className="command-card" data-testid="stage-siege-panel">
-        <div className="command-title">Step D — Resolve Sieges</div>
-        {mySieges.length === 0 ? (
-          <p className="muted">No active sieges to resolve this turn.</p>
-        ) : (
-          <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
-            {mySieges.map((s) => {
-              const math = computeSiegeMath(view, catalog, humanPlayerId, s.castleId);
-              return (
-                <div key={s.castleId} className="action-stack">
-                  {math && (
-                    <div className="glassbox" data-testid="siege-glassbox">
-                      <div className="glassbox-title">
-                        Siege Math · {math.castleName}
-                      </div>
-                      <div className="glassbox-row">
-                        <span>Besiegers vs Defense</span>
-                        <span className="num">
-                          {math.besiegingCount} vs {math.intrinsicDefense}+{math.insideDefenderCount}=
-                          {math.totalDefense}
-                        </span>
-                      </div>
-                      <div className="glassbox-row glassbox-row--total">
-                        <span>Ratio Mod · Need {math.neededRoll}+ (6+)</span>
-                        <span className="num">
-                          +{math.ratioModifier} · +{math.plunderVp} VP
-                        </span>
-                      </div>
-                      {!math.valid && math.reason && (
-                        <div className="glassbox-warn">{math.reason}</div>
-                      )}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    data-testid={`resolve-siege-${s.castleId}`}
-                    onClick={() =>
-                      onDispatch(
-                        { type: 'resolveSiege', playerId: humanPlayerId, castleId: s.castleId },
-                        false,
-                      )
-                    }
-                  >
-                    Roll Siege of {view.castles[s.castleId]?.name ?? s.castleId}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {latestSiegeLog && (
-          <div className="glassbox" data-testid="siege-result-box">
-            <div className="glassbox-title">Siege Result</div>
-            <p className="muted">{latestSiegeLog.message}</p>
-          </div>
-        )}
-        <button
-          type="button"
-          className="btn-primary"
-          data-testid="advance-stage-btn"
-          onClick={() => onDispatch({ type: 'advanceStage', playerId: humanPlayerId }, true)}
-        >
-          Continue to Movement →
-        </button>
-      </section>
+      <SiegeStagePanel
+        view={view}
+        catalog={catalog}
+        humanPlayerId={humanPlayerId}
+        onDispatch={onDispatch}
+      />
     );
   }
 
@@ -271,6 +206,32 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
       hoveredDest && selected.length > 0
         ? explainMovementRoute(view, catalog, humanPlayerId, selected, hoveredDest)
         : null;
+    const debarkReadyCargo = Object.values(view.counters)
+      .filter((c) => {
+        if (c.ownerPlayerId !== humanPlayerId || c.location.kind !== 'aboardFleet') return false;
+        const fleet = view.counters[c.location.fleetId];
+        if (!fleet || fleet.location.kind !== 'hex') return false;
+        if (
+          fleet.location.col === ISLE_OF_FRIGHT_COORD.col &&
+          fleet.location.row === ISLE_OF_FRIGHT_COORD.row
+        ) {
+          return false;
+        }
+        const fHex = getHex(catalog.map, fleet.location.col, fleet.location.row);
+        return Boolean(fHex && isPortHex(fHex));
+      })
+      .map((cargo) => {
+        const fleet = view.counters[
+          cargo.location.kind === 'aboardFleet' ? cargo.location.fleetId : ''
+        ]!;
+        return {
+          cargo,
+          to:
+            fleet.location.kind === 'hex'
+              ? { col: fleet.location.col, row: fleet.location.row }
+              : { col: 0, row: 0 },
+        };
+      });
 
     return (
       <section className="command-card" data-testid="stage-movement-panel">
@@ -345,6 +306,25 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
                 </button>
               );
             })}
+          </div>
+        )}
+        {debarkReadyCargo.length > 0 && (
+          <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
+            {debarkReadyCargo.map(({ cargo, to }) => (
+              <button
+                key={`quick-debark-${cargo.id}`}
+                type="button"
+                className="btn-secondary"
+                onClick={() =>
+                  onDispatch(
+                    { type: 'debarkCounter', playerId: humanPlayerId, counterId: cargo.id, to },
+                    true,
+                  )
+                }
+              >
+                Debark {cargo.name} at ({to.col}, {to.row})
+              </button>
+            ))}
           </div>
         )}
         <button

@@ -67,26 +67,26 @@ Living backlog for the pure-TypeScript implementation of **Divine Right (3rd Edi
 
 ## Epic 4 — Complete Remaining Basic Game Rules
 
-- [ ] **Sea Transport UI & CPU Planning (`Rule 22`)**
+- [x] **Sea Transport UI & CPU Planning (`Rule 22`)**
   - Wire Embark / Debark buttons and fleet cargo manifests in the UI (`embarkCounter` / `debarkCounter` already work in the engine).
   - Teach the CPU to embark armies and execute amphibious landings.
-- [ ] **Lone Leader Passage Fate Rolls (`Rules 26.5–26.6`)**
+- [x] **Lone Leader Passage Fate Rolls (`Rules 26.5–26.6`)**
   - Trigger mandatory Leader Fate die rolls (max 1 per enemy movement phase) when a lone monarch passes through enemies or enemy combat units enter/pass through a lone monarch's hex.
-- [ ] **Leader Adrift at Sea & Isle of Fright (`Rule 27`)**
+- [x] **Leader Adrift at Sea & Isle of Fright (`Rule 27`)**
   - On fleet destruction carrying a monarch, roll Leader Fate; surviving uncaptured monarchs become `castaway` on the Isle of Fright (`-1` combat/siege penalty to their forces) until rescued by a friendly fleet.
-- [ ] **Full Siege Interactions (`Rules 15.4, 17.6–17.8, 17.12`)**
+- [x] **Full Siege Interactions (`Rules 15.4, 17.6–17.8, 17.12`)**
   - Siege Sorties (besieged garrison attacking out in Step D or Step F to break out through a Zone of Siege).
   - Siege Relief 2-hex advance exception (`17.12.1` / `25.13.4`).
   - Neutral Castle Siege instant activation (`15.4`: neutral kingdom immediately joins a random opponent's alliance).
   - Post-siege Advance choice into plundered castle (`17.8.4.6`).
   - Continuous siege validity re-evaluation after every move, retreat, casualty, or deactivation.
-- [ ] **Forced Peace & Prisoner Lifecycle (`Rules 17.13, 28.3–28.5`)**
+- [x] **Forced Peace & Prisoner Lifecycle (`Rules 17.13, 28.3–28.5`)**
   - Forced Peace rolls (`5–6`, or `6` if contested) via occupied enemy royal castle or captured enemy-allied monarch.
   - Prisoner execution during diplomacy (with permanent diplomatic penalty), no-castle capture choice (execute vs. free), and automatic prisoner release when prison castle falls or captor deactivates.
-- [ ] **Storm Shelter & Mercenary Pool Depletion (`Rules 8.3.9, 20.2.4, 20.3.3`)**
+- [x] **Storm Shelter & Mercenary Pool Depletion (`Rules 8.3.9, 20.2.4, 20.3.3`)**
   - Exempt fleets sheltered in friendly castle-ports (unlimited) and non-castle ports (1 fleet) from `Storms` (Roll 3).
   - Allow stealing a mercenary from another player when the mercenary reserve pool is empty.
-- [ ] **Optional Player Re-Entry After Elimination (`Rule 28.2.7`)**
+- [x] **Optional Player Re-Entry After Elimination (`Rule 28.2.7`)**
   - Game option (off by default): unanimous approval prompt, VP reset, random assignment from available non-confused kingdoms.
 
 ---

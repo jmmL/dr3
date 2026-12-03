@@ -7,6 +7,7 @@ interface NewGameModalProps {
     humanFaction?: FactionId;
     cpuFaction?: FactionId;
     seed: string;
+    allowPlayerReentry: boolean;
   }) => void;
   readonly onClose?: () => void;
 }
@@ -19,6 +20,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
   const [humanChoice, setHumanChoice] = useState<string>('random');
   const [cpuChoice, setCpuChoice] = useState<string>('random');
   const [seed, setSeed] = useState<string>(() => `dr3-${Math.floor(Math.random() * 90000 + 10000)}`);
+  const [allowPlayerReentry, setAllowPlayerReentry] = useState<boolean>(false);
 
   const factionList = catalog.factionOrder.map((id) => catalog.factions.get(id)!);
   const conflict = humanChoice !== 'random' && humanChoice === cpuChoice;
@@ -30,6 +32,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
       humanFaction: humanChoice === 'random' ? undefined : (humanChoice as FactionId),
       cpuFaction: cpuChoice === 'random' ? undefined : (cpuChoice as FactionId),
       seed: seed.trim() || 'dr3-seed',
+      allowPlayerReentry,
     });
   };
 
@@ -96,6 +99,16 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
             required
           />
         </div>
+
+        <label className="check-row" style={{ marginBottom: '0.6rem' }}>
+          <input
+            type="checkbox"
+            data-testid="reentry-option-checkbox"
+            checked={allowPlayerReentry}
+            onChange={(e) => setAllowPlayerReentry(e.target.checked)}
+          />
+          <span>Allow Optional Player Re-Entry After Elimination (Rule 28.2.7)</span>
+        </label>
 
         <div className="modal-actions">
           {onClose && (

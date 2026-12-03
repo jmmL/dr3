@@ -45,6 +45,7 @@ function buildInitialState(
   humanFaction: FactionId | undefined = 'hothior',
   cpuFaction: FactionId | undefined = 'mivior',
   seed = 'dr3-default-seed',
+  allowPlayerReentry = false,
 ): GameState {
   const catalog = loadReferenceCatalog();
   const result = createInitialGameState(
@@ -54,6 +55,7 @@ function buildInitialState(
         { id: HUMAN_PLAYER_ID, name: 'You', isCpu: false, homeFactionId: humanFaction },
         { id: CPU_PLAYER_ID, name: 'CPU', isCpu: true, homeFactionId: cpuFaction },
       ],
+      options: { allowPlayerReentry },
     },
     catalog,
   );
@@ -324,8 +326,15 @@ export function useGameSession() {
       .map((cas) => cas.id);
   }, [isHumanTurn, state, catalog]);
 
-  const startNewGame = (opts: { humanFaction?: FactionId; cpuFaction?: FactionId; seed: string }) => {
-    setState(buildInitialState(opts.humanFaction, opts.cpuFaction, opts.seed));
+  const startNewGame = (opts: {
+    humanFaction?: FactionId;
+    cpuFaction?: FactionId;
+    seed: string;
+    allowPlayerReentry?: boolean;
+  }) => {
+    setState(
+      buildInitialState(opts.humanFaction, opts.cpuFaction, opts.seed, opts.allowPlayerReentry),
+    );
     setUndoHistory(createUndoHistory());
     setSelectedHex(null);
     setSelectedCounterIds([]);

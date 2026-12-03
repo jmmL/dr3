@@ -2,8 +2,15 @@ import type { DomainResult, GameAction, GameState, ReferenceCatalog } from '@/en
 import { ok } from '@/engine/types';
 import { autoPlaceZornUnits, placeZornUnit } from './rules/deployment';
 import { rollRandomEvent, resolveEventLoss, resolveEventReplacement } from './rules/events';
-import { attemptDiplomacy, drawDiplomacyCard, skipDiplomacy } from './rules/diplomacy';
-import { declareSiege, reconcileActiveSieges, resolveSiege } from './rules/siege';
+import {
+  attemptDiplomacy,
+  attemptForcedPeace,
+  drawDiplomacyCard,
+  executePrisoner,
+  resolvePrisonerCaptureChoice,
+  skipDiplomacy,
+} from './rules/diplomacy';
+import { declareSiege, declareSiegeSortie, reconcileActiveSieges, resolveSiege } from './rules/siege';
 import { debarkCounter, embarkCounter, moveCounters, toggleCastlePosition } from './rules/movement';
 import {
   closeAttackDeclarations,
@@ -13,7 +20,7 @@ import {
   resolveCasualtyChoice,
   resolveRetreatChoice,
 } from './rules/combat';
-import { advanceStage, endPlayerTurn } from './rules/turns';
+import { advanceStage, endPlayerTurn, resolvePlayerReentryVote } from './rules/turns';
 
 function applyActionCore(
   state: GameState,
@@ -48,10 +55,20 @@ function applyActionCore(
       );
     case 'skipDiplomacy':
       return skipDiplomacy(state, action.playerId);
+    case 'attemptForcedPeace':
+      return attemptForcedPeace(state, catalog, action.playerId, action.targetFactionId);
+    case 'executePrisoner':
+      return executePrisoner(state, catalog, action.playerId, action.monarchId);
+    case 'resolvePrisonerCaptureChoice':
+      return resolvePrisonerCaptureChoice(state, catalog, action.playerId, action.execute);
+    case 'resolvePlayerReentryVote':
+      return resolvePlayerReentryVote(state, catalog, action.playerId, action.approve);
     case 'declareSiege':
       return declareSiege(state, catalog, action.playerId, action.castleId);
     case 'resolveSiege':
       return resolveSiege(state, catalog, action.playerId, action.castleId);
+    case 'declareSiegeSortie':
+      return declareSiegeSortie(state, catalog, action.playerId, action.castleId);
     case 'moveCounters':
       return moveCounters(
         state,
@@ -96,7 +113,14 @@ function applyActionCore(
     case 'resolveCasualtyChoice':
       return resolveCasualtyChoice(state, catalog, action.playerId, action.counterIds);
     case 'resolveAdvanceChoice':
-      return resolveAdvanceChoice(state, catalog, action.playerId, action.counterIds);
+      return resolveAdvanceChoice(
+        state,
+        catalog,
+        action.playerId,
+        action.counterIds,
+        action.enterReliefCastle,
+        action.reliefInsideCastle,
+      );
     case 'advanceStage':
       return advanceStage(state, catalog, action.playerId);
     case 'endPlayerTurn':
