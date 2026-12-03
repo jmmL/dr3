@@ -12,6 +12,7 @@ import { getHex, hasTerrain } from '@/engine/map/hex-grid';
 import { ISLE_OF_FRIGHT_COORD, isPortHex } from '@/engine/map/terrain';
 import { formatHexLabel } from '@/ui/map-calibration';
 import { AnchorIcon, CastleIcon, CrownIcon, ScrollIcon, ShipIcon, SwordsIcon } from './Icons';
+import { FactionBadge } from './FactionBadge';
 
 interface HexInspectorSectionProps {
   readonly view: PlayerView;
@@ -132,12 +133,7 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
           <div className="meta-tags">
             {hexData.kingdom && (
               <span className="meta-tag">
-                <span
-                  className="faction-swatch faction-swatch--xs"
-                  style={{
-                    backgroundColor: catalog.factions.get(hexData.kingdom)?.color ?? '#94a3b8',
-                  }}
-                />
+                <FactionBadge factionId={hexData.kingdom} catalog={catalog} compact />
                 {catalog.factions.get(hexData.kingdom)?.name ?? hexData.kingdom}
               </span>
             )}
@@ -218,6 +214,7 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
                             onChange={() => onToggleCounterSelection(c.id)}
                           />
                         )}
+                        <FactionBadge factionId={c.factionId} catalog={catalog} compact />
                         {unitTypeIcon(c.type)}
                         <span className="unit-name">
                           {c.name}

@@ -1064,3 +1064,100 @@ button:disabled {
     padding: 0 0.6rem;
   }
 }
+
+/* ─── Epic 5: Accessibility, Colorblind Badges, Keyboard Focus & Worker Indicator ─── */
+.skip-link {
+  position: fixed;
+  left: -9999px;
+  top: 8px;
+  z-index: 200;
+  padding: 0.45rem 0.75rem;
+  background: var(--primary-bg);
+  color: var(--primary-ink);
+  font-size: 0.8rem;
+  font-weight: 700;
+  border-radius: 4px;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  left: 12px;
+}
+
+:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
+}
+
+.board-viewport:focus {
+  outline: none;
+}
+
+.board-viewport:focus-visible {
+  box-shadow: inset 0 0 0 2px #93c5fd;
+}
+
+.hex-cell--kbd-focus {
+  fill: rgba(251, 191, 36, 0.16);
+  stroke: #fbbf24;
+  stroke-width: 2.5;
+  stroke-dasharray: 5 3;
+}
+
+.faction-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 0.3rem;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.faction-badge--compact {
+  min-width: 20px;
+  height: 15px;
+  padding: 0 0.22rem;
+  font-size: 0.6rem;
+}
+
+.cpu-thinking-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.16rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid rgba(147, 197, 253, 0.4);
+  background: rgba(30, 58, 138, 0.42);
+  color: #dbeafe;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cpu-spinner {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.6px solid rgba(191, 219, 254, 0.35);
+  border-top-color: #93c5fd;
+  animation: dr3-spin 0.8s linear infinite;
+}
+
+@keyframes dr3-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cpu-spinner {
+    animation: none;
+  }
+}

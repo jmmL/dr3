@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { FactionId, ReferenceCatalog } from '@/engine/types';
 
 interface NewGameModalProps {
@@ -21,6 +21,17 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
   const [cpuChoice, setCpuChoice] = useState<string>('random');
   const [seed, setSeed] = useState<string>(() => `dr3-${Math.floor(Math.random() * 90000 + 10000)}`);
   const [allowPlayerReentry, setAllowPlayerReentry] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const factionList = catalog.factionOrder.map((id) => catalog.factions.get(id)!);
   const conflict = humanChoice !== 'random' && humanChoice === cpuChoice;

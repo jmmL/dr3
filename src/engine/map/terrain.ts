@@ -461,23 +461,115 @@ export function computeTerrainStepCost(
   leaderAbilities?: readonly string[],
   leaderHomeFactionId?: FactionId,
 ): StepCostResult {
-  const res = explainTerrainStepCost(
-    catalog,
-    state,
-    counter,
-    from,
-    to,
-    playerId,
-    atStartOfMove,
-    leaderAbilities,
-    leaderHomeFactionId,
-  );
-  return {
-    passable: res.passable,
-    cost: res.cost,
-    mustStop: res.mustStop,
-    ...(res.reason !== undefined ? { reason: res.reason } : {}),
-  };
+  if (counter.type === 'fleet') {
+    if (to.name === 'Isle of Fright' && !hasFriendlyCastawayAtHex(state, playerId, to)) {
+      return {
+        passable: false,
+        cost: Infinity,
+        mustStop: false,
+        reason: 'Fleets may only enter Isle of Fright to rescue a friendly castaway.',
+      };
+    }
+    if (!isSeaAccessibleHex(to, state, playerId)) {
+      return {
+        passable: false,
+        cost: Infinity,
+        mustStop: false,
+        reason: 'Fleets can only move through sea, seashore, or friendly ports.',
+      };
+    }
+    if (isLandBoundaryBlockedForFleet(catalog.map, from, to)) {
+      return {
+        passable: false,
+        cost: Infinity,
+        mustStop: false,
+        reason: 'Fleets cannot cross all-land hexsides.',
+      };
+    }
+    return { passable: true, cost: 1, mustStop: false };
+  }
+
+  if (!isLandPassableHex(to)) {
+    return { passable: false, cost: Infinity, mustStop: false, reason: 'Land units cannot enter open water.' };
+  }
+  if (isWaterBoundaryBlockedForLand(catalog.map, from, to)) {
+    return {
+      passable: false,
+      cost: Infinity,
+      mustStop: false,
+      reason: 'Land units cannot cross all-sea or all-lake hexsides.',
+    };
+  }
+
+  if (isCastleHex(to) && to.cityId) {
+    const castle = state.castles[to.cityId];
+    if (castle && !castle.plundered && castle.controlledByPlayerId !== playerId) {
+      return {
+        passable: false,
+        cost: Infinity,
+        mustStop: false,
+        reason: `Cannot enter intact non-friendly castle ${castle.name} without a siege.`,
+      };
+    }
+  }
+
+  let majorRiverPenalty = 0;
+  if (isMajorRiverCrossing(catalog.map, from, to)) {
+    if (!atStartOfMove) {
+      return {
+        passable: false,
+        cost: Infinity,
+        mustStop: false,
+        reason: 'Crossing a major river requires starting the movement phase in that hex.',
+      };
+    }
+    majorRiverPenalty = 2;
+  }
+
+  const ownHomeCountry =
+    !counter.isMercenary &&
+    counter.factionId !== 'mercenary' &&
+    to.kingdom === (counter.factionId as FactionId);
+  const inheritedLeaderHomeCountry =
+    leaderHomeFactionId !== undefined && to.kingdom === leaderHomeFactionId;
+  const inHomeCountry = ownHomeCountry || inheritedLeaderHomeCountry;
+
+  const abilities = leaderAbilities ?? counter.abilities;
+  const hasForestWalk = inHomeCountry || abilities.includes('forest_walking');
+  const hasMountaineer = inHomeCountry || abilities.includes('mountaineer');
+
+  let totalCost = 0;
+  let mustStop = false;
+
+  if (hasTerrain(to, 'forest')) {
+    totalCost += hasForestWalk ? 1 : 2;
+  }
+  if (hasTerrain(to, 'hill')) {
+    totalCost += hasMountaineer ? 1 : 2;
+  }
+  if (hasTerrain(to, 'mountain')) {
+    totalCost += 3;
+    if (!hasMountaineer) {
+      mustStop = true;
+    }
+  }
+  if (hasTerrain(to, 'mountain_pass')) {
+    totalCost += 2;
+  }
+  if (hasTerrain(to, 'swamp')) {
+    totalCost += 2;
+  }
+  if (hasTerrain(to, 'minor_river')) {
+    totalCost += 2;
+  }
+
+  if (totalCost === 0) {
+    totalCost = majorRiverPenalty > 0 ? majorRiverPenalty : 1;
+  } else {
+    totalCost += majorRiverPenalty;
+  }
+
+  return { passable: true, cost: totalCost, mustStop };
 }
 
 /**
