@@ -10,6 +10,7 @@ import { parseHexKey } from '@/engine/types';
 import {
   type CombatMathBreakdown,
   computeCombatMath,
+  findUnassignedMandatoryAttackers,
   getOutsideEnemyCombatUnits,
 } from '@/engine/rules/combat';
 import { formatHexLabel } from '@/ui/map-calibration';
@@ -87,6 +88,9 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
 }) => {
   const declared = view.turnState.declaredAttacks;
   const unresolved = declared.filter((a) => !a.resolved);
+  const unassignedMandatory = !view.turnState.declarationsClosed
+    ? findUnassignedMandatoryAttackers(view, catalog, humanPlayerId)
+    : [];
   const hoverTargetCoord =
     !view.turnState.declarationsClosed && hoveredHexKey && attackableHexKeys.has(hoveredHexKey)
       ? parseHexKey(hoveredHexKey)
@@ -151,11 +155,18 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
               })}
             </div>
           )}
+          {unassignedMandatory.length > 0 && (
+            <div className="glassbox-warn" data-testid="mandatory-attackers-warning">
+              Rule 25.12.1: Assign all eligible units in attacking hexes before closing declarations (
+              {unassignedMandatory.map((u) => u.name).join(', ')}).
+            </div>
+          )}
           {declared.length > 0 ? (
             <button
               type="button"
               className="btn-primary"
               data-testid="close-declarations-btn"
+              disabled={unassignedMandatory.length > 0}
               onClick={() =>
                 onDispatch({ type: 'closeAttackDeclarations', playerId: humanPlayerId }, true)
               }

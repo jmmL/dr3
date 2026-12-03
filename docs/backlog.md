@@ -50,15 +50,15 @@ Living backlog for the pure-TypeScript implementation of **Divine Right (3rd Edi
 
 - [x] **Audited Blocked Coastal Hexside Table (`Rule 19.8.4`)**
   - Locked down visually-audited hexside tables in `src/engine/map/audited-edges.ts` (`66` all-sea/all-lake blocked water hexsides, `32` all-land fleet-blocked coastal hexsides, `21` major-river crossing hexsides) enforced uniformly across movement, pathfinding, combat declarations, retreats, advances, siege Zone of Siege, diplomacy relocation, CPU, and UI, plus Bartertown/Freeport non-castle port recognition (`Rule 20.3.1`).
-- [ ] **Combat Completeness & Retreat Edge Cases (`Rule 25`)**
+- [x] **Combat Completeness & Retreat Edge Cases (`Rule 25`)**
   - Enforce Rule `25.12.1` in `closeAttackDeclarations` (if any combat unit in a hex attacks, all eligible combat units in that hex must be assigned to an attack).
   - Implement allied unit displacement on retreat (`25.2.6`–`25.2.8`, forbidding place-swapping).
   - Allow defenders outside their own castle to retreat *inside* the same castle hex (`17.4.4`).
   - Support partial mixed-stack retreat (`25.2.3`: if humans fail `4+`, non-humans in the same stack may still roll `3+`).
-- [ ] **Leader-Assisted Movement Refinement (`Rule 26.3`)**
+- [x] **Leader-Assisted Movement Refinement (`Rule 26.3`)**
   - Allow a leader-assisted stack to move in multiple hops within the same movement phase while still stacked together (preventing only *independent* army movement after using leader bonus).
   - Let mercenaries moving with a monarch inherit the monarch's home-country terrain bonus (`26.3.2`).
-- [ ] **Diplomacy Edge Cases (`Rules 12, 14`)**
+- [x] **Diplomacy Edge Cases (`Rules 12, 14`)**
   - **Incompetent (#10):** Mobilize up to 2 additional reserve regulars per turn after initial activation until full.
   - **Deactivation Grace Period (`12.6.5`):** Grant 1 movement phase to exit a newly deactivated ally's territory before applying the `-1` diplomatic penalty.
   - **Ambassador Return Blocked (`12.1.5`):** Handle royal castle enemy-occupied/besieged return fallback.

@@ -437,6 +437,41 @@ export function validateActionTransition(
           }
         }
       }
+      const dispInfo =
+        prevPending.displacementByDestKey?.[hexKey(action.destination.col, action.destination.row)];
+      if (dispInfo) {
+        for (const did of dispInfo.displacedCounterIds) {
+          const prevD = prevState.counters[did];
+          const nextD = nextState.counters[did];
+          if (!prevD || !nextD || prevD.location.kind !== 'hex' || nextD.location.kind !== 'hex') continue;
+          if (nextD.location.col !== prevD.location.col || nextD.location.row !== prevD.location.row) {
+            if (
+              nextD.location.col === prevPending.targetHex.col &&
+              nextD.location.row === prevPending.targetHex.row
+            ) {
+              errors.push(
+                `Displaced counter ${did} traded places with retreating stack (Rule 25.2.8).`,
+              );
+            }
+            const dFromHex = getHex(catalog.map, prevD.location.col, prevD.location.row);
+            const dToHex = getHex(catalog.map, nextD.location.col, nextD.location.row);
+            if (
+              !dFromHex ||
+              !dToHex ||
+              !canUnitRetreatAcrossHexside(
+                catalog.map,
+                prevState,
+                prevD.type,
+                dFromHex,
+                dToHex,
+                action.playerId,
+              )
+            ) {
+              errors.push(`Displaced counter ${did} moved across illegal boundary.`);
+            }
+          }
+        }
+      }
     }
   } else if (action.type === 'resolveAdvanceChoice') {
     const prevPending = prevState.pendingDecisions[0];

@@ -50,6 +50,7 @@ export interface Counter {
   readonly hasAttacked: boolean;
   readonly hasRetreated: boolean;
   readonly usedLeaderBonus: boolean;
+  readonly leaderAssistMonarchId?: CounterId | null;
   readonly transportedThisTurn: boolean;
   readonly madeSiegeAttackThisTurn: boolean;
   readonly cannotActUntilRound: number | null;
@@ -83,6 +84,7 @@ export interface FactionState {
   readonly confusionUntilRound: number | null;
   readonly blackmailedByPlayerId: PlayerId | null;
   readonly curedByPlayerId: PlayerId | null;
+  readonly deactivationGracePlayerIds?: readonly PlayerId[];
 }
 
 export interface PlayerState {
@@ -168,6 +170,15 @@ export type PendingDecision =
       readonly targetHex: HexCoord;
       readonly defenderCounterIds: readonly CounterId[];
       readonly legalDestinations: readonly HexCoord[];
+      readonly displacementByDestKey?: Readonly<
+        Record<
+          string,
+          {
+            readonly displacedCounterIds: readonly CounterId[];
+            readonly displacedTo: HexCoord;
+          }
+        >
+      >;
       readonly ruleRef: string;
     }
   | {

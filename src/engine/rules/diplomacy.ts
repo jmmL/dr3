@@ -5,6 +5,7 @@ import type {
   DiplomacyFunctionKind,
   DomainResult,
   FactionId,
+  FactionState,
   GameState,
   HexCoord,
   PlayerId,
@@ -20,7 +21,11 @@ import {
 } from './personalities';
 import { getHex, getNeighborCoords, isCastleHex } from '@/engine/map/hex-grid';
 import { canUnitRetreatAcrossHexside, isLandPassableHex } from '@/engine/map/terrain';
-import { computeRemainingZornHexes } from './deployment';
+import {
+  computeRemainingZornHexes,
+  listAllZornNithmereHexes,
+  listLegalZornPlacementHexes,
+} from './deployment';
 
 function hasDeploymentConflictAtHex(
   counters: Readonly<Record<CounterId, Counter>>,
@@ -256,6 +261,13 @@ export function activateFactionForPlayer(
       ownerPlayerId: playerId,
       movementAllowance: adjustedMp,
       movementRemaining: adjustedMp,
+      hasMoved: false,
+      hasAttacked: false,
+      hasRetreated: false,
+      usedLeaderBonus: false,
+      leaderAssistMonarchId: null,
+      transportedThisTurn: false,
+      madeSiegeAttackThisTurn: false,
       location: {
         kind: 'hex',
         col: targetCoord.col,
@@ -277,6 +289,23 @@ export function activateFactionForPlayer(
     }
   }
 
+  for (const cid of Object.keys(nextCounters)) {
+    const c = nextCounters[cid]!;
+    if (c.factionId === factionId && c.location.kind === 'hex') {
+      const hexData = getHex(catalog.map, c.location.col, c.location.row);
+      const cas = hexData?.cityId ? nextCastles[hexData.cityId] : undefined;
+      const insideCastle = Boolean(
+        cas && !cas.plundered && cas.controlledByPlayerId === playerId && !state.activeSieges[cas.id],
+      );
+      if (c.location.insideCastle !== insideCastle) {
+        nextCounters[cid] = {
+          ...c,
+          location: { ...c.location, insideCastle },
+        };
+      }
+    }
+  }
+
   const nextFaction: typeof faction = {
     ...faction,
     status: 'allied',
@@ -284,6 +313,7 @@ export function activateFactionForPlayer(
     personalityRevealed: true,
     blackmailedByPlayerId: usedBlackmail ? playerId : faction.blackmailedByPlayerId,
     curedByPlayerId: curedCurse ? playerId : faction.curedByPlayerId,
+    deactivationGracePlayerIds: [],
   };
 
   void factionDef;
@@ -296,6 +326,415 @@ export function activateFactionForPlayer(
     },
     counters: nextCounters,
     castles: nextCastles,
+  };
+}
+
+/**
+ * Personality #10 (Incompetent): On each subsequent turn of the controlling player,
+ * mobilize up to 2 additional reserve regulars until the kingdom's forces are fully deployed.
+ */
+export function deployIncompetentReserveRegulars(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+): GameState {
+  const nextCounters = { ...state.counters };
+  const logs: GameState['log'][number][] = [];
+  let nextLogId = state.nextLogId;
+  let deployedAny = false;
+
+  for (const faction of Object.values(state.factions)) {
+    if (
+      faction.status !== 'allied' ||
+      faction.controllerPlayerId !== playerId ||
+      faction.personalityCardId !== PERSONALITY_IDS.INCOMPETENT
+    ) {
+      continue;
+    }
+
+    const reserveRegulars = Object.values(nextCounters).filter(
+      (c) =>
+        c.factionId === faction.id &&
+        (c.type === 'army' || c.type === 'fleet') &&
+        c.location.kind === 'reserve',
+    );
+    if (reserveRegulars.length === 0) continue;
+
+    const toDeploy = reserveRegulars.slice(0, 2);
+    const placedNames: string[] = [];
+
+    const existingNithmereHexes: HexCoord[] = Object.values(nextCounters)
+      .filter((c) => c.definitionId === 'nithmere_unit' && c.location.kind === 'hex')
+      .map((c) => ({
+        col: (c.location as Extract<Counter['location'], { kind: 'hex' }>).col,
+        row: (c.location as Extract<Counter['location'], { kind: 'hex' }>).row,
+      }));
+
+    for (const unit of toDeploy) {
+      let targetCoord: HexCoord | null = null;
+      if (unit.definitionId === 'nithmere_unit') {
+        const nonAdj = listLegalZornPlacementHexes(catalog, existingNithmereHexes).find(
+          (h) => !hasDeploymentConflictAtHex(nextCounters, playerId, faction.id, h),
+        );
+        const fallbackZorn =
+          nonAdj ??
+          listAllZornNithmereHexes(catalog).find(
+            (h) => !hasDeploymentConflictAtHex(nextCounters, playerId, faction.id, h),
+          );
+        if (fallbackZorn) {
+          targetCoord = fallbackZorn;
+          existingNithmereHexes.push(fallbackZorn);
+        }
+      } else if (unit.startingHex) {
+        const startBlockedBySiege = Boolean(
+          unit.startingCityId && state.activeSieges[unit.startingCityId],
+        );
+        if (
+          !startBlockedBySiege &&
+          !hasDeploymentConflictAtHex(nextCounters, playerId, faction.id, unit.startingHex)
+        ) {
+          targetCoord = unit.startingHex;
+        } else {
+          const originHex = getHex(catalog.map, unit.startingHex.col, unit.startingHex.row);
+          const alt = getNeighborCoords(
+            catalog.map,
+            unit.startingHex.col,
+            unit.startingHex.row,
+          ).find((n) => {
+            const nbHex = getHex(catalog.map, n.col, n.row);
+            if (!nbHex || !originHex) return false;
+            if (nbHex.cityId && state.activeSieges[nbHex.cityId]) return false;
+            return (
+              canUnitRetreatAcrossHexside(
+                catalog.map,
+                state,
+                unit.type,
+                originHex,
+                nbHex,
+                playerId,
+              ) && !hasDeploymentConflictAtHex(nextCounters, playerId, faction.id, n)
+            );
+          });
+          if (alt) {
+            targetCoord = alt;
+          }
+        }
+      }
+
+      if (!targetCoord) continue;
+      const destHex = getHex(catalog.map, targetCoord.col, targetCoord.row);
+      const destCastle = destHex?.cityId ? state.castles[destHex.cityId] : undefined;
+      const insideCastle = Boolean(
+        destCastle &&
+          !destCastle.plundered &&
+          destCastle.controlledByPlayerId === playerId &&
+          !state.activeSieges[destCastle.id],
+      );
+
+      nextCounters[unit.id] = {
+        ...unit,
+        ownerPlayerId: playerId,
+        movementRemaining: unit.movementAllowance,
+        hasMoved: false,
+        hasAttacked: false,
+        hasRetreated: false,
+        usedLeaderBonus: false,
+        leaderAssistMonarchId: null,
+        transportedThisTurn: false,
+        madeSiegeAttackThisTurn: false,
+        cannotActUntilRound: null,
+        location: {
+          kind: 'hex',
+          col: targetCoord.col,
+          row: targetCoord.row,
+          insideCastle,
+        },
+      };
+      placedNames.push(unit.name);
+      deployedAny = true;
+    }
+
+    if (placedNames.length > 0) {
+      const remainingCount = reserveRegulars.length - placedNames.length;
+      const factionName = catalog.factions.get(faction.id)?.name ?? faction.id;
+      logs.push({
+        id: nextLogId++,
+        round: state.round,
+        playerId,
+        stage: 'rollEvents',
+        message: `Incompetent Mobilization (${factionName}): deployed ${placedNames.join(', ')} (${remainingCount} remaining in reserve).`,
+        ruleRef: '14.4',
+      });
+    }
+  }
+
+  if (!deployedAny) return state;
+  return {
+    ...state,
+    counters: nextCounters,
+    log: [...state.log, ...logs],
+    nextLogId,
+  };
+}
+
+/**
+ * Rule 12.6.5: Grants 1 movement phase of grace to a former controller whose non-native units
+ * are inside a newly deactivated kingdom's territory when it leaves their alliance.
+ */
+export function grantDeactivationGraceIfOccupied(
+  state: Pick<GameState, 'counters' | 'factions' | 'players'>,
+  catalog: ReferenceCatalog,
+  factionId: FactionId,
+  formerControllerId: PlayerId | null,
+): readonly PlayerId[] {
+  const existing = state.factions[factionId]?.deactivationGracePlayerIds ?? [];
+  if (!formerControllerId || state.players[formerControllerId]?.eliminated) {
+    return existing;
+  }
+  const occupiesTerritory = Object.values(state.counters).some((c) => {
+    if (
+      c.ownerPlayerId !== formerControllerId ||
+      c.type === 'ambassador' ||
+      c.factionId === factionId ||
+      c.location.kind !== 'hex'
+    ) {
+      return false;
+    }
+    const hex = getHex(catalog.map, c.location.col, c.location.row);
+    return hex?.kingdom === factionId;
+  });
+  if (!occupiesTerritory) return existing;
+  return existing.includes(formerControllerId) ? existing : [...existing, formerControllerId];
+}
+
+/**
+ * Rule 12.6.5: Evaluates expired deactivation grace periods when `playerId` finishes Step E (Movement).
+ * Any deactivated kingdom still occupied by `playerId`'s units applies a -1 diplomatic penalty.
+ */
+export function evaluateExpiredDeactivationGracePeriods(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+): GameState {
+  const nextFactions = { ...state.factions };
+  const logs: GameState['log'][number][] = [];
+  let nextLogId = state.nextLogId;
+  let changed = false;
+
+  for (const faction of Object.values(state.factions)) {
+    const graceList = faction.deactivationGracePlayerIds ?? [];
+    if (!graceList.includes(playerId)) continue;
+
+    changed = true;
+    const remainingGrace = graceList.filter((pid) => pid !== playerId);
+    let updatedFaction: FactionState = {
+      ...faction,
+      deactivationGracePlayerIds: remainingGrace,
+    };
+
+    if (faction.status === 'neutral' || faction.status === 'confused') {
+      const stillInside = Object.values(state.counters).some((c) => {
+        if (
+          c.ownerPlayerId !== playerId ||
+          c.type === 'ambassador' ||
+          c.factionId === faction.id ||
+          c.location.kind !== 'hex'
+        ) {
+          return false;
+        }
+        const hex = getHex(catalog.map, c.location.col, c.location.row);
+        return hex?.kingdom === faction.id;
+      });
+
+      const factionName = catalog.factions.get(faction.id)?.name ?? faction.id;
+      const playerName = state.players[playerId]?.name ?? playerId;
+
+      if (stillInside) {
+        const existingPen = faction.diplomaticPenalties[playerId] ?? 0;
+        const wasConfused = faction.status === 'confused';
+        updatedFaction = {
+          ...updatedFaction,
+          status: wasConfused ? 'neutral' : faction.status,
+          confusionUntilRound: wasConfused ? null : faction.confusionUntilRound,
+          diplomaticPenalties: {
+            ...faction.diplomaticPenalties,
+            [playerId]: Math.max(1, existingPen),
+          },
+        };
+        logs.push({
+          id: nextLogId++,
+          round: state.round,
+          playerId,
+          stage: 'movement',
+          message: `${playerName} failed to evacuate ${factionName} during the deactivation grace period (-1 diplomatic penalty${wasConfused ? ', new monarch crowned' : ''}).`,
+          ruleRef: '12.6.5',
+        });
+      } else {
+        logs.push({
+          id: nextLogId++,
+          round: state.round,
+          playerId,
+          stage: 'movement',
+          message: `${playerName} evacuated ${factionName} before the deactivation grace period expired (no diplomatic penalty).`,
+          ruleRef: '12.6.5',
+        });
+      }
+    }
+
+    nextFactions[faction.id] = updatedFaction;
+  }
+
+  if (!changed) return state;
+  return {
+    ...state,
+    factions: nextFactions,
+    log: [...state.log, ...logs],
+    nextLogId,
+  };
+}
+
+/**
+ * Marks a player's ambassador as killed and scheduled to return after 2 full game turns.
+ */
+export function markAmbassadorKilled(
+  state: GameState,
+  playerId: PlayerId,
+  recoveryRound: number,
+): GameState {
+  const player = state.players[playerId];
+  if (!player) return state;
+  const home = state.factions[player.homeFactionId];
+  if (!home) return state;
+
+  const amb = Object.values(state.counters).find(
+    (c) => c.type === 'ambassador' && c.factionId === player.homeFactionId,
+  );
+  const nextCounters = amb
+    ? {
+        ...state.counters,
+        [amb.id]: {
+          ...amb,
+          ownerPlayerId: playerId,
+          location: {
+            kind: 'scheduledReturn' as const,
+            returnRound: recoveryRound,
+            returnPlayerId: playerId,
+          },
+        },
+      }
+    : state.counters;
+
+  return {
+    ...state,
+    factions: {
+      ...state.factions,
+      [player.homeFactionId]: {
+        ...home,
+        ambassadorRecoveryRound: recoveryRound,
+      },
+    },
+    counters: nextCounters,
+  };
+}
+
+/**
+ * Rule 12.1.4-12.1.5: Places a returning ambassador at the player's royal castle;
+ * if enemy-occupied or under siege, falls back to the player monarch's hex, or holds off-map.
+ */
+export function placeReturningAmbassador(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+): { readonly state: GameState; readonly note: string } {
+  const player = state.players[playerId];
+  if (!player || player.eliminated) return { state, note: '' };
+  const amb = Object.values(state.counters).find(
+    (c) => c.type === 'ambassador' && c.factionId === player.homeFactionId,
+  );
+  if (!amb) return { state, note: '' };
+
+  const royalCastle = Object.values(state.castles).find(
+    (cas) => cas.originalFactionId === player.homeFactionId && cas.isRoyal,
+  );
+
+  const primaryBlocked = royalCastle
+    ? Boolean(state.activeSieges[royalCastle.id]) ||
+      royalCastle.controlledByPlayerId !== playerId ||
+      hasEnemyCombatUnitAtHex(state, playerId, royalCastle)
+    : !amb.startingHex || hasEnemyCombatUnitAtHex(state, playerId, amb.startingHex);
+
+  if (!primaryBlocked) {
+    const dest = royalCastle
+      ? { col: royalCastle.col, row: royalCastle.row, insideCastle: !royalCastle.plundered }
+      : { col: amb.startingHex!.col, row: amb.startingHex!.row, insideCastle: false };
+    return {
+      state: {
+        ...state,
+        counters: {
+          ...state.counters,
+          [amb.id]: {
+            ...amb,
+            ownerPlayerId: playerId,
+            location: { kind: 'hex', ...dest },
+          },
+        },
+      },
+      note: '',
+    };
+  }
+
+  // Fallback 1: player monarch's current hex (if not at the blocked royal castle or inside an active siege)
+  const monarch = Object.values(state.counters).find(
+    (c) => c.type === 'monarch' && c.factionId === player.homeFactionId,
+  );
+  if (monarch && monarch.location.kind === 'hex') {
+    const atBlockedRoyal = Boolean(
+      royalCastle &&
+        monarch.location.col === royalCastle.col &&
+        monarch.location.row === royalCastle.row,
+    );
+    const monarchHex = getHex(catalog.map, monarch.location.col, monarch.location.row);
+    const insideBesiegedCastle = Boolean(
+      monarchHex?.cityId && state.activeSieges[monarchHex.cityId] && monarch.location.insideCastle,
+    );
+    const hasEnemyAtMonarch = hasEnemyCombatUnitAtHex(state, playerId, monarch.location);
+    if (!atBlockedRoyal && !insideBesiegedCastle && !hasEnemyAtMonarch) {
+      return {
+        state: {
+          ...state,
+          counters: {
+            ...state.counters,
+            [amb.id]: {
+              ...amb,
+              ownerPlayerId: playerId,
+              location: {
+                kind: 'hex',
+                col: monarch.location.col,
+                row: monarch.location.row,
+                insideCastle: monarch.location.insideCastle,
+              },
+            },
+          },
+        },
+        note: `royal castle blocked — ambassador returned to ${monarch.name} at (${monarch.location.col}, ${monarch.location.row})`,
+      };
+    }
+  }
+
+  // Fallback 2: held off-map in reserve while remaining available for diplomacy
+  return {
+    state: {
+      ...state,
+      counters: {
+        ...state.counters,
+        [amb.id]: {
+          ...amb,
+          ownerPlayerId: playerId,
+          location: { kind: 'reserve' },
+        },
+      },
+    },
+    note: 'royal castle blocked and monarch unavailable — ambassador held off map',
   };
 }
 
@@ -382,7 +821,6 @@ export function attemptDiplomacy(
   }
 
   const player = state.players[playerId]!;
-  const homeFaction = state.factions[player.homeFactionId]!;
 
   // Ambassador Duel (Rule 12.3.4)
   if (fn === 'duel') {
@@ -406,23 +844,8 @@ export function attemptDiplomacy(
     const r1 = rollDie(state.rng, 6);
     const r2 = rollDie(r1.rng, 6);
     const recoveryRound = state.round + 3; // Rule 12.4.4: available on 3rd game turn after death
-    const enemyHome = state.factions[enemy.homeFactionId]!;
 
-    const nextFactions = { ...state.factions };
-    let outcomeText = '';
-    if (r1.value > r2.value) {
-      nextFactions[enemy.homeFactionId] = { ...enemyHome, ambassadorRecoveryRound: recoveryRound };
-      outcomeText = `${player.name} (${r1.value}) slew ${enemy.name}'s ambassador (${r2.value})!`;
-    } else if (r2.value > r1.value) {
-      nextFactions[player.homeFactionId] = { ...homeFaction, ambassadorRecoveryRound: recoveryRound };
-      outcomeText = `${enemy.name} (${r2.value}) slew ${player.name}'s ambassador (${r1.value})!`;
-    } else {
-      nextFactions[player.homeFactionId] = { ...homeFaction, ambassadorRecoveryRound: recoveryRound };
-      nextFactions[enemy.homeFactionId] = { ...enemyHome, ambassadorRecoveryRound: recoveryRound };
-      outcomeText = `Tie (${r1.value} vs ${r2.value}) — both ambassadors perished!`;
-    }
-
-    return ok({
+    let duelState: GameState = {
       ...state,
       revision: state.revision + 1,
       rng: r2.rng,
@@ -431,20 +854,38 @@ export function attemptDiplomacy(
         [playerId]: { ...player, duelledPlayerIds: [...player.duelledPlayerIds, targetPlayerId] },
         [targetPlayerId]: { ...enemy, duelledPlayerIds: [...enemy.duelledPlayerIds, playerId] },
       },
-      factions: nextFactions,
       turnState: { ...state.turnState, diplomacyDone: true },
+    };
+
+    let outcomeText = '';
+    if (r1.value > r2.value) {
+      duelState = markAmbassadorKilled(duelState, targetPlayerId, recoveryRound);
+      const ret = placeReturningAmbassador(duelState, catalog, playerId);
+      duelState = ret.state;
+      outcomeText = `${player.name} (${r1.value}) slew ${enemy.name}'s ambassador (${r2.value})!${ret.note ? ` (${ret.note})` : ''}`;
+    } else if (r2.value > r1.value) {
+      duelState = markAmbassadorKilled(duelState, playerId, recoveryRound);
+      outcomeText = `${enemy.name} (${r2.value}) slew ${player.name}'s ambassador (${r1.value})!`;
+    } else {
+      duelState = markAmbassadorKilled(duelState, playerId, recoveryRound);
+      duelState = markAmbassadorKilled(duelState, targetPlayerId, recoveryRound);
+      outcomeText = `Tie (${r1.value} vs ${r2.value}) — both ambassadors perished!`;
+    }
+
+    return ok({
+      ...duelState,
       log: [
-        ...state.log,
+        ...duelState.log,
         {
-          id: state.nextLogId,
-          round: state.round,
+          id: duelState.nextLogId,
+          round: duelState.round,
           playerId,
           stage: 'diplomacy',
           message: `Ambassador Duel: ${outcomeText}`,
           ruleRef: '12.3.4',
         },
       ],
-      nextLogId: state.nextLogId + 1,
+      nextLogId: duelState.nextLogId + 1,
     });
   }
 
@@ -482,39 +923,7 @@ export function attemptDiplomacy(
 
     const rAtt = rollDie(state.rng, 6);
     const rDef = rollDie(rAtt.rng, 6);
-    const nextFactions = { ...state.factions };
-    let deactivatedList = [...state.turnState.deactivatedFactionIds];
-    let msg = '';
-
-    if (rAtt.value > rDef.value) {
-      // Monarch killed -> kingdom deactivates (no VP per Rule 12.3.3.5 / 29.4.1)
-      nextFactions[targetFactionId] = {
-        ...targetFaction,
-        status: 'neutral',
-        controllerPlayerId: null,
-        personalityRevealed: true,
-      };
-      deactivatedList = [...deactivatedList, targetFactionId];
-      msg = `${player.name} assassinated ${targetDef.name}'s monarch (${rAtt.value} vs ${rDef.value})! ${targetDef.name} deactivates (0 VP).`;
-    } else if (rDef.value > rAtt.value) {
-      nextFactions[player.homeFactionId] = {
-        ...homeFaction,
-        ambassadorRecoveryRound: state.round + 3,
-      };
-      nextFactions[targetFactionId] = {
-        ...targetFaction,
-        permanentlyBanishedPlayerIds: [...targetFaction.permanentlyBanishedPlayerIds, playerId],
-      };
-      msg = `Assassination of ${targetDef.name} failed (${rAtt.value} vs ${rDef.value})! ${player.name}'s ambassador was killed and permanently banished from ${targetDef.name}.`;
-    } else {
-      nextFactions[targetFactionId] = {
-        ...targetFaction,
-        permanentlyBanishedPlayerIds: [...targetFaction.permanentlyBanishedPlayerIds, playerId],
-      };
-      msg = `Assassination of ${targetDef.name} tied (${rAtt.value} vs ${rDef.value}) — no deaths, ambassador banished.`;
-    }
-
-    return ok({
+    let assnState: GameState = {
       ...state,
       revision: state.revision + 1,
       rng: rDef.rng,
@@ -522,24 +931,84 @@ export function attemptDiplomacy(
         ...state.players,
         [playerId]: { ...player, usedAssassination: true },
       },
-      factions: nextFactions,
       turnState: {
         ...state.turnState,
         diplomacyDone: true,
-        deactivatedFactionIds: deactivatedList,
       },
+    };
+    let msg = '';
+
+    if (rAtt.value > rDef.value) {
+      // Monarch killed -> kingdom deactivates (no VP per Rule 12.3.3.5 / 29.4.1)
+      const gracePlayers = grantDeactivationGraceIfOccupied(
+        assnState,
+        catalog,
+        targetFactionId,
+        targetFaction.controllerPlayerId,
+      );
+      assnState = {
+        ...assnState,
+        factions: {
+          ...assnState.factions,
+          [targetFactionId]: {
+            ...targetFaction,
+            status: 'neutral',
+            controllerPlayerId: null,
+            personalityRevealed: true,
+            deactivationGracePlayerIds: gracePlayers,
+          },
+        },
+        turnState: {
+          ...assnState.turnState,
+          deactivatedFactionIds: [...assnState.turnState.deactivatedFactionIds, targetFactionId],
+        },
+      };
+      const ret = placeReturningAmbassador(assnState, catalog, playerId);
+      assnState = ret.state;
+      msg = `${player.name} assassinated ${targetDef.name}'s monarch (${rAtt.value} vs ${rDef.value})! ${targetDef.name} deactivates (0 VP).${ret.note ? ` (${ret.note})` : ''}`;
+    } else if (rDef.value > rAtt.value) {
+      assnState = markAmbassadorKilled(assnState, playerId, state.round + 3);
+      assnState = {
+        ...assnState,
+        factions: {
+          ...assnState.factions,
+          [targetFactionId]: {
+            ...targetFaction,
+            permanentlyBanishedPlayerIds: [...targetFaction.permanentlyBanishedPlayerIds, playerId],
+          },
+        },
+      };
+      msg = `Assassination of ${targetDef.name} failed (${rAtt.value} vs ${rDef.value})! ${player.name}'s ambassador was killed and permanently banished from ${targetDef.name}.`;
+    } else {
+      assnState = {
+        ...assnState,
+        factions: {
+          ...assnState.factions,
+          [targetFactionId]: {
+            ...targetFaction,
+            permanentlyBanishedPlayerIds: [...targetFaction.permanentlyBanishedPlayerIds, playerId],
+          },
+        },
+      };
+      const ret = placeReturningAmbassador(assnState, catalog, playerId);
+      assnState = ret.state;
+      msg = `Assassination of ${targetDef.name} tied (${rAtt.value} vs ${rDef.value}) — no deaths, ambassador banished.${ret.note ? ` (${ret.note})` : ''}`;
+    }
+
+    return ok({
+      ...assnState,
       log: [
-        ...state.log,
+        ...assnState.log,
         {
-          id: state.nextLogId,
-          round: state.round,
+          id: assnState.nextLogId,
+          round: assnState.round,
           playerId,
           stage: 'diplomacy',
           message: msg,
           ruleRef: '12.3.3',
         },
       ],
-      nextLogId: state.nextLogId + 1,
+      nextLogId: assnState.nextLogId + 1,
     });
   }
 
@@ -581,7 +1050,7 @@ export function attemptDiplomacy(
   const personalityLabel = personalityCard ? personalityCard.name : 'Unknown';
 
   if (mod.blockedReason) {
-    return ok({
+    const blockedBase: GameState = {
       ...state,
       revision: state.revision + 1,
       players: {
@@ -594,18 +1063,22 @@ export function attemptDiplomacy(
       },
       diplomacyDiscard: nextDiscard,
       turnState: { ...state.turnState, diplomacyDone: true },
+    };
+    const ret = placeReturningAmbassador(blockedBase, catalog, playerId);
+    return ok({
+      ...ret.state,
       log: [
-        ...state.log,
+        ...ret.state.log,
         {
-          id: state.nextLogId,
-          round: state.round,
+          id: ret.state.nextLogId,
+          round: ret.state.round,
           playerId,
           stage: 'diplomacy',
-          message: `${player.name} visited ${targetDef.name} (${personalityLabel}): ${mod.blockedReason}`,
+          message: `${player.name} visited ${targetDef.name} (${personalityLabel}): ${mod.blockedReason}${ret.note ? ` (${ret.note})` : ''}`,
           ruleRef: '14.3',
         },
       ],
-      nextLogId: state.nextLogId + 1,
+      nextLogId: ret.state.nextLogId + 1,
     });
   }
 
@@ -660,16 +1133,17 @@ export function attemptDiplomacy(
         playedCard?.kind === 'blackmail',
         cured,
       );
+      const ret = placeReturningAmbassador(nextState, catalog, playerId);
       return ok({
-        ...nextState,
+        ...ret.state,
         log: [
-          ...nextState.log,
+          ...ret.state.log,
           {
             id: state.nextLogId,
             round: state.round,
             playerId,
             stage: 'diplomacy',
-            message: `${player.name} activated ${targetDef.name} (${personalityLabel})${cardDesc} — ${rollDesc}! Forces deployed (active next round).`,
+            message: `${player.name} activated ${targetDef.name} (${personalityLabel})${cardDesc} — ${rollDesc}! Forces deployed (active next round).${ret.note ? ` (${ret.note})` : ''}`,
             ruleRef: '12.3.1',
           },
         ],
@@ -808,19 +1282,21 @@ export function attemptDiplomacy(
               ...nextState.factions[targetFactionId]!,
               status: 'allied',
               controllerPlayerId: playerId,
+              deactivationGracePlayerIds: [],
             },
           },
         };
+        const ret = placeReturningAmbassador(nextState, catalog, playerId);
         return ok({
-          ...nextState,
+          ...ret.state,
           log: [
-            ...nextState.log,
+            ...ret.state.log,
             {
               id: state.nextLogId,
               round: state.round,
               playerId,
               stage: 'diplomacy',
-              message: `${player.name} deactivated Treacherous ${targetDef.name}${cardDesc} — ${rollDesc}! ${targetDef.name} immediately switched to ${player.name}'s alliance!`,
+              message: `${player.name} deactivated Treacherous ${targetDef.name}${cardDesc} — ${rollDesc}! ${targetDef.name} immediately switched to ${player.name}'s alliance!${ret.note ? ` (${ret.note})` : ''}`,
               ruleRef: '14.4',
             },
           ],
@@ -829,6 +1305,12 @@ export function attemptDiplomacy(
       }
 
       // Normal deactivation: forces stay to defend until end of current player turn (Rule 12.3.2.5.2)
+      const gracePlayers = grantDeactivationGraceIfOccupied(
+        nextState,
+        catalog,
+        targetFactionId,
+        targetFaction.controllerPlayerId,
+      );
       nextState = {
         ...nextState,
         factions: {
@@ -837,6 +1319,7 @@ export function attemptDiplomacy(
             ...nextState.factions[targetFactionId]!,
             status: 'neutral',
             controllerPlayerId: null,
+            deactivationGracePlayerIds: gracePlayers,
           },
         },
         turnState: {
@@ -844,17 +1327,18 @@ export function attemptDiplomacy(
           deactivatedFactionIds: [...nextState.turnState.deactivatedFactionIds, targetFactionId],
         },
       };
+      const ret = placeReturningAmbassador(nextState, catalog, playerId);
 
       return ok({
-        ...nextState,
+        ...ret.state,
         log: [
-          ...nextState.log,
+          ...ret.state.log,
           {
             id: state.nextLogId,
             round: state.round,
             playerId,
             stage: 'diplomacy',
-            message: `${player.name} deactivated ${targetDef.name} (${personalityLabel})${cardDesc} — ${rollDesc}! Forces withdraw at end of turn.`,
+            message: `${player.name} deactivated ${targetDef.name} (${personalityLabel})${cardDesc} — ${rollDesc}! Forces withdraw at end of turn.${ret.note ? ` (${ret.note})` : ''}`,
             ruleRef: '12.3.2',
           },
         ],
@@ -881,17 +1365,22 @@ export function attemptDiplomacy(
     notes.push(`banished for ${consequence.banishTurns} turns`);
   }
 
+  nextState = {
+    ...nextState,
+    factions: updatedFactions,
+  };
+
   if (consequence.executeAmbassador) {
-    updatedFactions[player.homeFactionId] = {
-      ...updatedFactions[player.homeFactionId]!,
-      ambassadorRecoveryRound: state.round + 3,
-    };
+    nextState = markAmbassadorKilled(nextState, playerId, state.round + 3);
     notes.push('ambassador executed by Mad monarch (2-turn recovery)');
+  } else {
+    const ret = placeReturningAmbassador(nextState, catalog, playerId);
+    nextState = ret.state;
+    if (ret.note) notes.push(ret.note);
   }
 
   return ok({
     ...nextState,
-    factions: updatedFactions,
     log: [
       ...nextState.log,
       {

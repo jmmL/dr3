@@ -11,11 +11,16 @@ import type {
 import { fail, hexKey, ok } from '@/engine/types';
 import { getHex, hasTerrain, isCastleHex } from '@/engine/map/hex-grid';
 import { isPortHex } from '@/engine/map/terrain';
-import { canEndMovementAtHex, findReachableHexes } from '@/engine/map/pathfinding';
+import { canEndMovementAtHex, canUseLeaderAssistedMovement, findReachableHexes } from '@/engine/map/pathfinding';
 import { getActivePlayerId } from './turns';
 import { PERSONALITY_IDS } from './personalities';
 
-export function canCounterMoveThisTurn(state: GameState, counter: Counter, playerId: PlayerId): DomainResult<true> {
+export function canCounterMoveThisTurn(
+  state: GameState,
+  counter: Counter,
+  playerId: PlayerId,
+  options?: { readonly withMonarchId?: CounterId },
+): DomainResult<true> {
   if (counter.ownerPlayerId !== playerId) {
     return fail('You do not control this unit.', '18.2');
   }
@@ -35,7 +40,12 @@ export function canCounterMoveThisTurn(state: GameState, counter: Counter, playe
     return fail('Units that made a siege attack cannot move this turn.', '17.8.5');
   }
   if (counter.usedLeaderBonus) {
-    return fail('Units that used leader-assisted movement cannot move independently.', '26.3.5');
+    if (!options?.withMonarchId) {
+      return fail('Units that used leader-assisted movement cannot move independently.', '26.3.5');
+    }
+    if (counter.leaderAssistMonarchId && counter.leaderAssistMonarchId !== options.withMonarchId) {
+      return fail('Units that used leader-assisted movement cannot switch to another leader this turn.', '26.3.5');
+    }
   }
   if (counter.factionId !== 'mercenary') {
     const faction = state.factions[counter.factionId];
@@ -128,11 +138,33 @@ export function moveCounters(
   }
 
   const uniqueIds = Array.from(new Set(counterIds));
-  const counters: Counter[] = [];
+  const rawCounters: Counter[] = [];
   for (const id of uniqueIds) {
     const c = state.counters[id];
     if (!c) return fail(`Unknown unit "${id}".`, '18.1');
-    const movable = canCounterMoveThisTurn(state, c, playerId);
+    rawCounters.push(c);
+  }
+  const firstHexLoc = rawCounters[0]?.location.kind === 'hex' ? rawCounters[0].location : null;
+  const allSameHex =
+    firstHexLoc !== null &&
+    rawCounters.every(
+      (c) =>
+        c.location.kind === 'hex' &&
+        c.location.col === firstHexLoc.col &&
+        c.location.row === firstHexLoc.row,
+    );
+  const sameHexMonarch = allSameHex
+    ? rawCounters.find((c) => c.type === 'monarch' && c.ownerPlayerId === playerId)
+    : undefined;
+
+  const counters: Counter[] = [];
+  for (const c of rawCounters) {
+    const movable = canCounterMoveThisTurn(
+      state,
+      c,
+      playerId,
+      sameHexMonarch ? { withMonarchId: sameHexMonarch.id } : undefined,
+    );
     if (!movable.ok) return movable;
     counters.push(c);
   }
@@ -157,11 +189,8 @@ export function moveCounters(
     return fail(`Hex (${to.col}, ${to.row}) is not legally reachable with remaining movement points.`, '18.5');
   }
 
-  const monarch = counters.find((c) => c.type === 'monarch');
-  const usedLeader =
-    monarch !== undefined &&
-    counters.length > 1 &&
-    counters.every((c) => !c.hasMoved);
+  const monarch = canUseLeaderAssistedMovement(counters) ?? undefined;
+  const usedLeader = monarch !== undefined;
 
   const destHex = getHex(catalog.map, to.col, to.row)!;
   const destCastle = destHex.cityId ? state.castles[destHex.cityId] : undefined;
@@ -185,11 +214,14 @@ export function moveCounters(
       },
       movementRemaining: remainingMp,
       hasMoved: true,
-      usedLeaderBonus: usedLeader && c.type !== 'monarch' ? true : c.usedLeaderBonus,
+      usedLeaderBonus: usedLeader && c.id !== monarch.id ? true : c.usedLeaderBonus,
+      leaderAssistMonarchId:
+        usedLeader && c.id !== monarch.id ? monarch.id : (c.leaderAssistMonarchId ?? null),
     };
   }
 
   // Check border violation against neutral or confused kingdoms along the path (Rule 12.6, 28.1.5)
+  const startKingdom = firstHexLoc ? (getHex(catalog.map, firstHexLoc.col, firstHexLoc.row)?.kingdom ?? null) : null;
   const nextFactions = { ...state.factions };
   const violationNotes: string[] = [];
   for (const stepCoord of dest.path) {
@@ -197,6 +229,10 @@ export function moveCounters(
     if (!stepHex?.kingdom) continue;
     const f = nextFactions[stepHex.kingdom];
     if (!f) continue;
+    // Rule 12.6.5: 1 movement phase of grace to exit a newly deactivated kingdom's territory
+    if (f.id === startKingdom && (f.deactivationGracePlayerIds ?? []).includes(playerId)) {
+      continue;
+    }
     if (f.status === 'neutral' || f.status === 'confused') {
       const existingPenalty = f.diplomaticPenalties[playerId] ?? 0;
       if (existingPenalty === 0 || f.status === 'confused') {

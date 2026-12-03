@@ -8,6 +8,7 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
+import { hexKey } from '@/engine/types';
 import { computeCombatMath } from '@/engine/rules/combat';
 import { formatHexLabel } from '@/ui/map-calibration';
 
@@ -248,11 +249,21 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
               value={selectedRetreatDest}
               onChange={(e) => setSelectedRetreatDest(Number(e.target.value))}
             >
-              {pending.legalDestinations.map((d, idx) => (
-                <option key={`${d.col},${d.row}`} value={idx}>
-                  Retreat to {formatHexLabel(d.col, d.row)}
-                </option>
-              ))}
+              {pending.legalDestinations.map((d, idx) => {
+                const isOwnCastle =
+                  d.col === pending.targetHex.col && d.row === pending.targetHex.row;
+                const disp = pending.displacementByDestKey?.[hexKey(d.col, d.row)];
+                const label = isOwnCastle
+                  ? `Retreat inside castle (${formatHexLabel(d.col, d.row)})`
+                  : disp
+                    ? `Retreat to ${formatHexLabel(d.col, d.row)} (displaces ally to ${formatHexLabel(disp.displacedTo.col, disp.displacedTo.row)})`
+                    : `Retreat to ${formatHexLabel(d.col, d.row)}`;
+                return (
+                  <option key={`${d.col},${d.row}`} value={idx}>
+                    {label}
+                  </option>
+                );
+              })}
             </select>
             <button
               type="button"

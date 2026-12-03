@@ -14,6 +14,7 @@ import {
 } from './rules/events';
 import { isAmbassadorAvailable, isBanishedFromFaction } from './rules/diplomacy';
 import { evaluateSiegeRequirements } from './rules/siege';
+import { findUnassignedMandatoryAttackers } from './rules/combat';
 
 /**
  * Generates legal actions for `playerId` in the current state (used by UI and CPU).
@@ -237,7 +238,9 @@ export function getLegalActions(
 
       const actions: GameAction[] = [];
       if (state.turnState.declaredAttacks.length > 0) {
-        actions.push({ type: 'closeAttackDeclarations', playerId });
+        if (findUnassignedMandatoryAttackers(state, catalog, playerId).length === 0) {
+          actions.push({ type: 'closeAttackDeclarations', playerId });
+        }
       } else {
         actions.push({ type: 'endPlayerTurn', playerId });
       }

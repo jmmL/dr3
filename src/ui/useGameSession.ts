@@ -140,9 +140,31 @@ export function useGameSession() {
     if (!isHumanTurn || state.stage !== 'movement' || state.pendingDecisions.length > 0) {
       return new Map<string, ReachableDestination>();
     }
-    const counters = selectedCounterIds
+    const rawSelected = selectedCounterIds
       .map((id) => state.counters[id])
-      .filter((c): c is Counter => Boolean(c && canCounterMoveThisTurn(state, c, HUMAN_PLAYER_ID).ok));
+      .filter((c): c is Counter => Boolean(c));
+    if (rawSelected.length === 0) return new Map<string, ReachableDestination>();
+    const firstLoc = rawSelected[0]!.location;
+    const allSameHex =
+      firstLoc.kind === 'hex' &&
+      rawSelected.every(
+        (c) =>
+          c.location.kind === 'hex' &&
+          c.location.col === firstLoc.col &&
+          c.location.row === firstLoc.row,
+      );
+    const sameHexMonarch = allSameHex
+      ? rawSelected.find((c) => c.type === 'monarch' && c.ownerPlayerId === HUMAN_PLAYER_ID)
+      : undefined;
+    const counters = rawSelected.filter(
+      (c) =>
+        canCounterMoveThisTurn(
+          state,
+          c,
+          HUMAN_PLAYER_ID,
+          sameHexMonarch ? { withMonarchId: sameHexMonarch.id } : undefined,
+        ).ok,
+    );
     if (counters.length === 0) return new Map<string, ReachableDestination>();
     const hasFleet = counters.some((c) => c.type === 'fleet');
     const hasLand = counters.some((c) => c.type !== 'fleet');
