@@ -42,7 +42,7 @@
 
 ## Workflow
 
-1. Create a `codex/...` branch off `main` before making changes.
+1. Create a branch off `main` before making changes.
 2. Run `npm run test:local:gate` (and `npm run test:soak` when changing engine/CPU rules).
 3. Review the diff and update the Learnings section if anything new was discovered.
 4. Commit locally, push the branch to `origin`, and open a PR against `main`.
