@@ -7,13 +7,15 @@ import type {
   HexCoord,
   PlayerId,
   ReferenceCatalog,
+  VpAwardRecord,
 } from '@/engine/types';
 import { fail, hexKey, ok } from '@/engine/types';
 import { getHex, hasTerrain, isCastleHex } from '@/engine/map/hex-grid';
-import { isPortHex } from '@/engine/map/terrain';
+import { ISLE_OF_FRIGHT_COORD, isPortHex } from '@/engine/map/terrain';
 import { canEndMovementAtHex, canUseLeaderAssistedMovement, findReachableHexes } from '@/engine/map/pathfinding';
-import { getActivePlayerId } from './turns';
+import { endPlayerTurn, getActivePlayerId } from './turns';
 import { PERSONALITY_IDS } from './personalities';
+import { resolveMonarchFateRoll } from './siege';
 
 export function canCounterMoveThisTurn(
   state: GameState,
@@ -57,14 +59,14 @@ export function canCounterMoveThisTurn(
       return fail('Invalid monarch cannot leave the royal castle.', '14.4');
     }
   }
-  // Units inside a besieged castle cannot move normally (Rule 18.3.1)
-  if (counter.location.insideCastle) {
+  // Units inside a besieged castle cannot move normally unless breaking out after a sortie (Rule 18.3.1, 17.7.2.3)
+  if (counter.location.insideCastle && !counter.sortiedThisTurn) {
     const loc = counter.location;
     const castle = Object.values(state.castles).find(
       (cas) => cas.col === loc.col && cas.row === loc.row,
     );
     if (castle && state.activeSieges[castle.id]) {
-      return fail('Units inside a besieged castle cannot move normally.', '18.3.1');
+      return fail('Units inside a besieged castle cannot move normally (declare a sortie in Step D first).', '18.3.1');
     }
   }
 
@@ -235,23 +237,27 @@ export function moveCounters(
     }
     if (f.status === 'neutral' || f.status === 'confused') {
       const existingPenalty = f.diplomaticPenalties[playerId] ?? 0;
-      if (existingPenalty === 0 || f.status === 'confused') {
+      const wasConfused = f.status === 'confused';
+      const wasForcedPeace = Boolean(f.forcedPeaceUntilRound && state.round < f.forcedPeaceUntilRound);
+      if (existingPenalty === 0 || wasConfused || wasForcedPeace) {
         const fName = catalog.factions.get(f.id)!.name;
-        const wasConfused = f.status === 'confused';
         nextFactions[f.id] = {
           ...f,
           status: wasConfused ? 'neutral' : f.status,
           confusionUntilRound: wasConfused ? null : f.confusionUntilRound,
+          forcedPeaceUntilRound: wasForcedPeace ? null : f.forcedPeaceUntilRound,
           diplomaticPenalties: {
             ...f.diplomaticPenalties,
             [playerId]: Math.max(1, existingPenalty),
           },
         };
-        violationNotes.push(
-          wasConfused
-            ? `violated confused ${fName} (-1 diplomatic penalty, new monarch crowned)`
-            : `violated neutral ${fName} (-1 diplomatic penalty)`,
-        );
+        if (wasConfused) {
+          violationNotes.push(`violated confused ${fName} (-1 diplomatic penalty, new monarch crowned)`);
+        } else if (wasForcedPeace) {
+          violationNotes.push(`violated Forced Peace ${fName} (Forced Peace ended early, -1 diplomatic penalty)`);
+        } else {
+          violationNotes.push(`violated neutral ${fName} (-1 diplomatic penalty)`);
+        }
       }
     }
   }
@@ -270,24 +276,125 @@ export function moveCounters(
   }
   const tagSuffix = modifierTags.length > 0 ? ` (${modifierTags.join(', ')})` : '';
 
-  return ok({
+  let nextState: GameState = {
     ...state,
     revision: state.revision + 1,
     counters: nextCounters,
     factions: nextFactions,
+  };
+
+  const passageNotes: string[] = [];
+  const vpAwards: VpAwardRecord[] = [];
+
+  // Rule 27.5: Friendly fleet moving onto or passing through Isle of Fright rescues castaway monarchs
+  if (hasFleet) {
+    const visitedIsle = dest.path.some(
+      (step) => step.col === ISLE_OF_FRIGHT_COORD.col && step.row === ISLE_OF_FRIGHT_COORD.row,
+    );
+    if (visitedIsle) {
+      const rescueFleet = counters.find((c) => c.type === 'fleet')!;
+      const updated = { ...nextState.counters };
+      for (const c of Object.values(updated)) {
+        if (
+          c.location.kind === 'castaway' &&
+          c.ownerPlayerId === playerId &&
+          c.type === 'monarch'
+        ) {
+          updated[c.id] = {
+            ...c,
+            location: { kind: 'aboardFleet', fleetId: rescueFleet.id },
+            movementRemaining: 0,
+            transportedThisTurn: true,
+          };
+          passageNotes.push(`rescued ${c.name} from Isle of Fright aboard ${rescueFleet.name}`);
+        }
+      }
+      nextState = { ...nextState, counters: updated };
+    }
+  }
+
+  // Rules 26.5-26.6: Lone Leader passage fate rolls (max 1 per player turn via leaderFateRolledIds)
+  if (counters.length === 1 && counters[0]!.type === 'monarch') {
+    const movingMonarch = counters[0]!;
+    for (const step of dest.path) {
+      const enemyUnit = Object.values(state.counters).find(
+        (c) =>
+          c.location.kind === 'hex' &&
+          !c.location.insideCastle &&
+          c.location.col === step.col &&
+          c.location.row === step.row &&
+          c.ownerPlayerId !== null &&
+          c.ownerPlayerId !== playerId &&
+          (c.type === 'army' || c.type === 'fleet'),
+      );
+      if (enemyUnit && enemyUnit.ownerPlayerId) {
+        const res = resolveMonarchFateRoll(
+          nextState,
+          catalog,
+          movingMonarch.id,
+          enemyUnit.ownerPlayerId,
+        );
+        nextState = res.state;
+        if (res.summary) passageNotes.push(res.summary);
+        if (res.vpAward) vpAwards.push(res.vpAward);
+        break;
+      }
+    }
+  } else if (counters.some((c) => c.type === 'army' || c.type === 'fleet')) {
+    for (const step of dest.path) {
+      const enemyMonarchs = Object.values(nextState.counters).filter(
+        (c) =>
+          c.type === 'monarch' &&
+          c.location.kind === 'hex' &&
+          !c.location.insideCastle &&
+          c.location.col === step.col &&
+          c.location.row === step.row &&
+          c.ownerPlayerId !== null &&
+          c.ownerPlayerId !== playerId,
+      );
+      for (const em of enemyMonarchs) {
+        const hasFriendlyEscort = Object.values(nextState.counters).some(
+          (other) =>
+            other.location.kind === 'hex' &&
+            !other.location.insideCastle &&
+            other.location.col === step.col &&
+            other.location.row === step.row &&
+            other.ownerPlayerId === em.ownerPlayerId &&
+            (other.type === 'army' || other.type === 'fleet'),
+        );
+        if (hasFriendlyEscort) continue;
+        const res = resolveMonarchFateRoll(nextState, catalog, em.id, playerId);
+        nextState = res.state;
+        if (res.summary) passageNotes.push(res.summary);
+        if (res.vpAward) vpAwards.push(res.vpAward);
+      }
+    }
+  }
+
+  const allNotes = [...violationNotes, ...passageNotes];
+  const loggedState: GameState = {
+    ...nextState,
     log: [
-      ...state.log,
+      ...nextState.log,
       {
-        id: state.nextLogId,
-        round: state.round,
+        id: nextState.nextLogId,
+        round: nextState.round,
         playerId,
         stage: 'movement',
-        message: `${state.players[playerId]!.name} moved ${label} to (${to.col}, ${to.row}) [${dest.cost} MP${tagSuffix}]${violationNotes.length > 0 ? ` — ${violationNotes.join('; ')}` : ''}.`,
-        ruleRef: '18.1',
+        message: `${state.players[playerId]!.name} moved ${label} to (${to.col}, ${to.row}) [${dest.cost} MP${tagSuffix}]${allNotes.length > 0 ? ` — ${allNotes.join('; ')}` : ''}.`,
+        ruleRef: passageNotes.length > 0 ? '26.5' : '18.1',
+        ...(vpAwards.length > 0 ? { vpAwards } : {}),
       },
     ],
-    nextLogId: state.nextLogId + 1,
-  });
+    nextLogId: nextState.nextLogId + 1,
+  };
+
+  // If active player's own lone monarch died/was captured during movement, advance turn immediately
+  if (loggedState.players[playerId]?.eliminated && loggedState.pendingDecisions.length === 0) {
+    return endPlayerTurn({ ...loggedState, stage: 'combat' }, catalog, playerId);
+  }
+
+  return ok(loggedState);
 }
 
 /**
@@ -385,8 +492,29 @@ export function embarkCounter(
   ) {
     return fail('Unit must be in the same hex as the fleet to embark.', '22.2');
   }
-  if (unit.hasMoved) {
-    return fail('A unit that has already moved this turn cannot embark.', '22.5');
+  if (unit.hasMoved || unit.transportedThisTurn) {
+    return fail('A unit that has already moved or transported this turn cannot embark.', '22.5');
+  }
+  if (unit.cannotActUntilRound !== null && state.round < unit.cannotActUntilRound) {
+    return fail('Units activated via diplomacy cannot embark until next round.', '18.3.2');
+  }
+  if (unit.madeSiegeAttackThisTurn) {
+    return fail('Units that made a siege attack cannot embark this turn.', '17.8.5');
+  }
+  if (unit.factionId !== 'mercenary') {
+    const f = state.factions[unit.factionId];
+    if (f?.status === 'confused' || state.turnState.deactivatedFactionIds.includes(unit.factionId)) {
+      return fail('Units of a confused or deactivating kingdom cannot embark.', '18.3.3');
+    }
+  }
+  if (unit.location.insideCastle) {
+    const uLoc = unit.location;
+    const castle = Object.values(state.castles).find(
+      (cas) => cas.col === uLoc.col && cas.row === uLoc.row,
+    );
+    if (castle && state.activeSieges[castle.id]) {
+      return fail('Units inside a besieged castle cannot embark.', '18.3.1');
+    }
   }
 
   if (unit.type === 'army') {
@@ -456,6 +584,9 @@ export function debarkCounter(
 
   const hex = getHex(catalog.map, to.col, to.row);
   if (!hex) return fail('Invalid debark hex.', '22.4');
+  if (hex.name === 'Isle of Fright') {
+    return fail('Combat units cannot debark onto the Isle of Fright due to reefs.', '27.7');
+  }
   const isPort = isPortHex(hex);
   const isValidShore = hasTerrain(hex, 'seashore') && !hasTerrain(hex, 'mountain');
   if (!isPort && !isValidShore) {

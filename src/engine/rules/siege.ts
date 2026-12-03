@@ -5,22 +5,26 @@ import type {
   DomainResult,
   GameState,
   PlayerId,
+  PlayerState,
   ReferenceCatalog,
   VpAwardRecord,
 } from '@/engine/types';
 import { fail, hexKey, ok } from '@/engine/types';
 import { getHex, getNeighborCoords, hasTerrain, hexDistance } from '@/engine/map/hex-grid';
 import {
+  ISLE_OF_FRIGHT_COORD,
   canUnitCrossHexsideForCombat,
+  canUnitRetreatAcrossHexside,
   isCoastalHex,
   isLandBoundaryBlockedForFleet,
   isPureWaterHex,
   isWaterBoundaryBlockedForLand,
 } from '@/engine/map/terrain';
-import { rollDie } from '@/engine/rng';
+import { getCountersAtHex } from '@/engine/map/pathfinding';
+import { nextInt, rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
-import { PERSONALITY_IDS } from './personalities';
-import { grantDeactivationGraceIfOccupied } from './diplomacy';
+import { PERSONALITY_IDS, explainPersonalityCombatModifier } from './personalities';
+import { activateFactionForPlayer, grantDeactivationGraceIfOccupied, releasePrisonerMonarch } from './diplomacy';
 
 export interface SiegeValidation {
   readonly ok: boolean;
@@ -187,6 +191,7 @@ export interface SiegeMathBreakdown {
   readonly totalDefense: number;
   readonly besiegingCount: number;
   readonly ratioModifier: number;
+  readonly castawayPenalty: number;
   readonly threshold: 6;
   readonly neededRoll: number;
   readonly isPort: boolean;
@@ -196,10 +201,43 @@ export interface SiegeMathBreakdown {
 }
 
 /**
+ * Rule 27.4: Returns true if any combat unit in `counterIds` belongs to a kingdom whose monarch
+ * is currently castaway on the Isle of Fright (or a mercenary whose owner's home monarch is castaway).
+ */
+export function hasCastawayMonarchPenalty(
+  state: Pick<GameState, 'counters'> & {
+    readonly players: Readonly<Record<PlayerId, Pick<PlayerState, 'homeFactionId'>>>;
+  },
+  counterIds: readonly CounterId[],
+): boolean {
+  const castawayFactions = new Set<string>();
+  for (const c of Object.values(state.counters)) {
+    if (c.type === 'monarch' && c.location.kind === 'castaway') {
+      castawayFactions.add(c.factionId);
+    }
+  }
+  if (castawayFactions.size === 0) return false;
+
+  for (const id of counterIds) {
+    const c = state.counters[id];
+    if (!c || (c.type !== 'army' && c.type !== 'fleet')) continue;
+    if (c.isMercenary || c.factionId === 'mercenary') {
+      const homeFaction = c.ownerPlayerId ? state.players[c.ownerPlayerId]?.homeFactionId : undefined;
+      if (homeFaction && castawayFactions.has(homeFaction)) return true;
+    } else if (castawayFactions.has(c.factionId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Glass-Box siege odds & VP breakdown (compatible with both GameState and PlayerView).
  */
 export function computeSiegeMath(
-  state: Pick<GameState, 'castles' | 'counters' | 'turnState' | 'round'>,
+  state: Pick<GameState, 'castles' | 'counters' | 'turnState' | 'round'> & {
+    readonly players: Readonly<Record<PlayerId, Pick<PlayerState, 'homeFactionId'>>>;
+  },
   catalog: ReferenceCatalog,
   playerId: PlayerId,
   castleId: CastleId,
@@ -212,7 +250,10 @@ export function computeSiegeMath(
   const ratioModifier = check.ok
     ? Math.max(0, Math.floor(besiegingCount / totalDefense) - 1)
     : 0;
-  const neededRoll = Math.max(1, 6 - ratioModifier);
+  const castawayPenalty =
+    check.ok && hasCastawayMonarchPenalty(state, check.besiegingCounterIds) ? -1 : 0;
+  const netModifier = ratioModifier + castawayPenalty;
+  const neededRoll = Math.max(1, 6 - netModifier);
   const plunderVp = castle.intrinsicDefense * (castle.isRoyal ? 10 : 5);
 
   return {
@@ -223,6 +264,7 @@ export function computeSiegeMath(
     totalDefense: check.totalDefense,
     besiegingCount,
     ratioModifier,
+    castawayPenalty,
     threshold: 6,
     neededRoll,
     isPort: castle.isPort,
@@ -257,6 +299,71 @@ export function declareSiege(
   }
 
   const castle = state.castles[castleId]!;
+
+  // Rule 15.4: Besieging a neutral castle immediately activates that kingdom for a random opponent
+  const originalFaction = state.factions[castle.originalFactionId];
+  if (castle.controlledByPlayerId === null && originalFaction?.status === 'neutral') {
+    const opponents = state.playerIds.filter(
+      (pid) => pid !== playerId && !state.players[pid]?.eliminated,
+    );
+    if (opponents.length > 0) {
+      const pick = nextInt(state.rng, opponents.length);
+      const oppId = opponents[pick.value]!;
+      const activatedState = activateFactionForPlayer(
+        { ...state, rng: pick.rng, revision: state.revision + 1 },
+        catalog,
+        castle.originalFactionId,
+        oppId,
+        true,
+      );
+      const fName = catalog.factions.get(castle.originalFactionId)?.name ?? castle.originalFactionId;
+      const oppName = activatedState.players[oppId]?.name ?? oppId;
+      const recheck = evaluateSiegeRequirements(activatedState, catalog, playerId, castleId);
+
+      if (!recheck.ok) {
+        return ok({
+          ...activatedState,
+          log: [
+            ...activatedState.log,
+            {
+              id: activatedState.nextLogId,
+              round: activatedState.round,
+              playerId,
+              stage: activatedState.stage,
+              message: `Siege on neutral ${castle.name} immediately activated ${fName} for ${oppName}! Siege broken on re-evaluation: ${recheck.reason}`,
+              ruleRef: '15.4',
+            },
+          ],
+          nextLogId: activatedState.nextLogId + 1,
+        });
+      }
+
+      return ok({
+        ...activatedState,
+        activeSieges: {
+          ...activatedState.activeSieges,
+          [castleId]: {
+            castleId,
+            besiegerPlayerId: playerId,
+            declaredRound: activatedState.round,
+          },
+        },
+        log: [
+          ...activatedState.log,
+          {
+            id: activatedState.nextLogId,
+            round: activatedState.round,
+            playerId,
+            stage: activatedState.stage,
+            message: `Siege on neutral ${castle.name} immediately activated ${fName} for ${oppName}, and siege holds (${recheck.besiegingCounterIds.length} vs defense ${recheck.totalDefense}).`,
+            ruleRef: '15.4',
+          },
+        ],
+        nextLogId: activatedState.nextLogId + 1,
+      });
+    }
+  }
+
   return ok({
     ...state,
     revision: state.revision + 1,
@@ -292,13 +399,56 @@ export function resolveMonarchFateRoll(
   catalog: ReferenceCatalog,
   monarchId: CounterId,
   opposingPlayerId: PlayerId,
+  options?: { readonly adriftAtSea?: boolean; readonly noEnemyPresent?: boolean },
 ): { readonly state: GameState; readonly summary: string; readonly vpAward?: VpAwardRecord } {
   const monarch = state.counters[monarchId];
   if (!monarch || monarch.type !== 'monarch') {
     return { state, summary: '' };
   }
+
+  // Rule 27.3: Event fleet destruction (no enemy fleet present) immediately places monarch on Isle of Fright
+  if (options?.adriftAtSea && options?.noEnemyPresent) {
+    return {
+      state: {
+        ...state,
+        counters: {
+          ...state.counters,
+          [monarchId]: {
+            ...monarch,
+            location: {
+              kind: 'castaway',
+              col: ISLE_OF_FRIGHT_COORD.col,
+              row: ISLE_OF_FRIGHT_COORD.row,
+            },
+          },
+        },
+      },
+      summary: `${monarch.name} washed ashore on the Isle of Fright (${ISLE_OF_FRIGHT_COORD.col}, ${ISLE_OF_FRIGHT_COORD.row}).`,
+    };
+  }
+
   if (state.turnState.leaderFateRolledIds.includes(monarchId)) {
-    return { state, summary: '' }; // Rule 26.6.3: max 1 fate roll per player turn
+    // Rule 26.6.3: max 1 fate roll per player turn (if adrift from destroyed fleet, still move to Isle of Fright)
+    if (options?.adriftAtSea) {
+      return {
+        state: {
+          ...state,
+          counters: {
+            ...state.counters,
+            [monarchId]: {
+              ...monarch,
+              location: {
+                kind: 'castaway',
+                col: ISLE_OF_FRIGHT_COORD.col,
+                row: ISLE_OF_FRIGHT_COORD.row,
+              },
+            },
+          },
+        },
+        summary: `${monarch.name} survived adrift at sea and washed ashore on the Isle of Fright (${ISLE_OF_FRIGHT_COORD.col}, ${ISLE_OF_FRIGHT_COORD.row}).`,
+      };
+    }
+    return { state, summary: '' };
   }
 
   const roll = rollDie(state.rng, 6);
@@ -314,8 +464,28 @@ export function resolveMonarchFateRoll(
     },
   };
 
-  // Rolls 2-5: No effect (Rule 26.6.2.2)
+  // Rolls 2-5: No effect (or castaway on Isle of Fright if adrift at sea per Rule 27.2-27.3)
   if (roll.value >= 2 && roll.value <= 5) {
+    if (options?.adriftAtSea) {
+      nextState = {
+        ...nextState,
+        counters: {
+          ...nextState.counters,
+          [monarchId]: {
+            ...monarch,
+            location: {
+              kind: 'castaway',
+              col: ISLE_OF_FRIGHT_COORD.col,
+              row: ISLE_OF_FRIGHT_COORD.row,
+            },
+          },
+        },
+      };
+      return {
+        state: nextState,
+        summary: `${monarch.name} survived leader fate roll (${roll.value}) and washed ashore on the Isle of Fright (${ISLE_OF_FRIGHT_COORD.col}, ${ISLE_OF_FRIGHT_COORD.row}).`,
+      };
+    }
     return {
       state: nextState,
       summary: `${monarch.name} survived leader fate roll (${roll.value}).`,
@@ -344,6 +514,7 @@ export function resolveMonarchFateRoll(
   const nextFactions = { ...nextState.factions };
   const nextCounters = { ...nextState.counters };
   let nextDeactivated = [...nextState.turnState.deactivatedFactionIds];
+  let nextPending = [...nextState.pendingDecisions];
 
   // Put kingdom into confusion (or eliminate owning player if player monarch)
   const confRoll = rollDie(rng, 6);
@@ -356,6 +527,7 @@ export function resolveMonarchFateRoll(
       [victimPid]: {
         ...nextPlayers[victimPid]!,
         eliminated: true,
+        eliminatedRound: nextState.round,
       },
     };
     // Deactivate all allies of eliminated player (Rule 28.2.2)
@@ -413,16 +585,52 @@ export function resolveMonarchFateRoll(
     nextDeactivated = [...nextDeactivated, factionId];
   } else {
     // Captured (roll === 6): place in nearest unbesieged captor castle (Rule 28.3.1)
-    const captorCastles = Object.values(nextState.castles).filter(
-      (c) => c.controlledByPlayerId === opposingPlayerId && !c.plundered && !nextState.activeSieges[c.id],
-    );
+    let captureOrigin = { col: 18, row: 15 };
+    if (monarch.location.kind === 'hex' || monarch.location.kind === 'castaway') {
+      captureOrigin = { col: monarch.location.col, row: monarch.location.row };
+    } else if (monarch.location.kind === 'aboardFleet') {
+      const fleet = nextState.counters[monarch.location.fleetId];
+      if (fleet && fleet.location.kind === 'hex') {
+        captureOrigin = { col: fleet.location.col, row: fleet.location.row };
+      }
+    }
+    const captorCastles = Object.values(nextState.castles)
+      .filter((c) => c.controlledByPlayerId === opposingPlayerId && !c.plundered && !nextState.activeSieges[c.id])
+      .sort((a, b) => {
+        const dA = hexDistance(captureOrigin, { col: a.col, row: a.row });
+        const dB = hexDistance(captureOrigin, { col: b.col, row: b.row });
+        return dA !== dB ? dA - dB : a.id.localeCompare(b.id);
+      });
     const prisonCastle = captorCastles[0];
-    nextCounters[monarchId] = {
-      ...monarch,
-      location: prisonCastle
-        ? { kind: 'prison', captorPlayerId: opposingPlayerId, castleId: prisonCastle.id }
-        : { kind: 'eliminated' },
-    };
+    if (prisonCastle) {
+      nextCounters[monarchId] = {
+        ...monarch,
+        location: { kind: 'prison', captorPlayerId: opposingPlayerId, castleId: prisonCastle.id },
+      };
+    } else if (isPlayerMonarch) {
+      nextCounters[monarchId] = {
+        ...monarch,
+        ownerPlayerId: null,
+        location: { kind: 'eliminated' },
+      };
+    } else {
+      // Rule 28.3.2: No unbesieged prison castle available — captor must execute or free
+      nextCounters[monarchId] = {
+        ...monarch,
+        location: { kind: 'reserve' },
+      };
+      nextPending = [
+        ...nextPending,
+        {
+          id: `prisoner:${nextState.revision}:${nextFateRolled.length}:${monarchId}`,
+          kind: 'prisoner_capture_choice',
+          playerId: opposingPlayerId,
+          monarchId,
+          factionId,
+          ruleRef: '28.3.2',
+        },
+      ];
+    }
     if (isPlayerMonarch) {
       nextFactions[factionId] = {
         ...faction,
@@ -440,6 +648,7 @@ export function resolveMonarchFateRoll(
     players: nextPlayers,
     factions: nextFactions,
     counters: nextCounters,
+    pendingDecisions: nextPending,
     turnState: {
       ...nextState.turnState,
       deactivatedFactionIds: nextDeactivated,
@@ -513,8 +722,8 @@ export function resolveSiege(
 
   const castle = state.castles[castleId]!;
   const siegeMath = computeSiegeMath(state, catalog, playerId, castleId)!;
-  // Rule 17.9: modifier = floor(attacking / (defending + intrinsic)) - 1
-  const modifier = siegeMath.ratioModifier;
+  // Rule 17.9 & 27.4: modifier = floor(attacking / (defending + intrinsic)) - 1 + castaway penalty
+  const modifier = siegeMath.ratioModifier + siegeMath.castawayPenalty;
   const roll = rollDie(state.rng, 6);
   const modified = roll.value + modifier;
 
@@ -535,7 +744,9 @@ export function resolveSiege(
     },
   };
 
-  const formulaDesc = `[${siegeMath.besiegingCount} besiegers vs ${siegeMath.intrinsicDefense} castle + ${siegeMath.insideDefenderCount} garrison = ${siegeMath.totalDefense} def; mod +${modifier}]`;
+  const castawayTag = siegeMath.castawayPenalty < 0 ? '; castaway -1' : '';
+  const modFmt = `${modifier >= 0 ? '+' : ''}${modifier}`;
+  const formulaDesc = `[${siegeMath.besiegingCount} besiegers vs ${siegeMath.intrinsicDefense} castle + ${siegeMath.insideDefenderCount} garrison = ${siegeMath.totalDefense} def; mod ${modFmt}${castawayTag}]`;
 
   if (modified < 6) {
     return ok({
@@ -547,7 +758,7 @@ export function resolveSiege(
           round: state.round,
           playerId,
           stage: 'siegeResolution',
-          message: `Siege of ${castle.name} ${formulaDesc}: rolled ${roll.value} + ${modifier} = ${modified} (needs 6+). Siege continues.`,
+          message: `Siege of ${castle.name} ${formulaDesc}: rolled ${roll.value} ${modFmt} = ${modified} (needs 6+). Siege continues.`,
           ruleRef: '17.8.3',
         },
       ],
@@ -617,10 +828,83 @@ export function resolveSiege(
     nextState = res.state;
     if (res.summary) fateNotes.push(res.summary);
     if (res.vpAward) vpAwards.push(res.vpAward);
+    const mAfter = nextState.counters[mid];
+    if (mAfter && mAfter.location.kind === 'hex' && mAfter.location.insideCastle) {
+      nextState = {
+        ...nextState,
+        counters: {
+          ...nextState.counters,
+          [mid]: {
+            ...mAfter,
+            location: { ...mAfter.location, insideCastle: false },
+          },
+        },
+      };
+    }
   }
+
+  // Rule 28.3.5.1: Release any prisoners held inside the plundered castle
+  const prisonersHere = Object.values(nextState.counters).filter(
+    (c) => c.location.kind === 'prison' && c.location.castleId === castleId,
+  );
+  for (const prisoner of prisonersHere) {
+    const released = releasePrisonerMonarch(nextState, catalog, prisoner.id, `${castle.name} plundered`);
+    nextState = released.state;
+    if (released.note) fateNotes.push(released.note);
+  }
+
+  // Rule 17.8.4.6: Post-siege advance choice into the plundered castle
+  const castleHex = getHex(catalog.map, castle.col, castle.row);
+  const eligibleAdvancers: CounterId[] = [];
+  const advHexKeys = new Set<string>();
+  for (const cid of check.besiegingCounterIds) {
+    const c = nextState.counters[cid];
+    if (!c || c.location.kind !== 'hex' || !castleHex) continue;
+    const fromHex = getHex(catalog.map, c.location.col, c.location.row);
+    if (
+      fromHex &&
+      canUnitRetreatAcrossHexside(catalog.map, nextState, c.type, fromHex, castleHex, playerId)
+    ) {
+      eligibleAdvancers.push(cid);
+      advHexKeys.add(hexKey(c.location.col, c.location.row));
+    }
+  }
+  for (const c of Object.values(nextState.counters)) {
+    if (
+      c.type === 'monarch' &&
+      c.ownerPlayerId === playerId &&
+      c.location.kind === 'hex' &&
+      castleHex &&
+      advHexKeys.has(hexKey(c.location.col, c.location.row))
+    ) {
+      const fromHex = getHex(catalog.map, c.location.col, c.location.row);
+      if (
+        fromHex &&
+        canUnitRetreatAcrossHexside(catalog.map, nextState, c.type, fromHex, castleHex, playerId)
+      ) {
+        eligibleAdvancers.push(c.id);
+      }
+    }
+  }
+  const nextPending =
+    eligibleAdvancers.length > 0
+      ? [
+          {
+            id: `siege:advance:${castleId}:${state.round}`,
+            kind: 'combat_advance_choice' as const,
+            playerId,
+            attackId: `siege:${castleId}:${state.round}`,
+            targetHex: { col: castle.col, row: castle.row },
+            eligibleCounterIds: eligibleAdvancers,
+            ruleRef: '17.8.4.6',
+          },
+          ...nextState.pendingDecisions,
+        ]
+      : nextState.pendingDecisions;
 
   return ok({
     ...nextState,
+    pendingDecisions: nextPending,
     log: [
       ...nextState.log,
       {
@@ -634,6 +918,251 @@ export function resolveSiege(
       },
     ],
     nextLogId: state.nextLogId + 1,
+  });
+}
+
+/**
+ * Step D (Rule 17.7.2): Besieged garrison sorties against all besieging units in order to break out.
+ */
+export function declareSiegeSortie(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  castleId: CastleId,
+): DomainResult<GameState> {
+  if (state.phase !== 'playing' || state.stage !== 'siegeResolution') {
+    return fail('Siege sorties in Step D must be declared during Siege Resolution.', '17.7.2.2');
+  }
+  if (state.pendingDecisions.length > 0) {
+    return fail('Resolve the pending decision first.', '17.7.2');
+  }
+  if (getActivePlayerId(state) !== playerId) {
+    return fail('Only the active player may declare a siege sortie.', '17.7.2');
+  }
+  const siege = state.activeSieges[castleId];
+  if (!siege || siege.besiegerPlayerId === playerId) {
+    return fail('No enemy siege is active on that castle.', '17.7.2');
+  }
+  const castle = state.castles[castleId];
+  if (!castle || castle.plundered || castle.controlledByPlayerId !== playerId) {
+    return fail('You do not control this besieged castle.', '17.7.2');
+  }
+  if ((state.turnState.sortiedCastleIds ?? []).includes(castleId)) {
+    return fail('This garrison has already sortied this turn.', '17.7.2');
+  }
+
+  const garrisonAll = getCountersAtHex(state, castle.col, castle.row).filter(
+    (c) => c.ownerPlayerId === playerId && c.location.kind === 'hex' && c.location.insideCastle,
+  );
+  const garrisonCombat = garrisonAll.filter(
+    (c) =>
+      (c.type === 'army' || c.type === 'fleet') &&
+      !c.hasAttacked &&
+      (c.cannotActUntilRound === null || state.round >= c.cannotActUntilRound) &&
+      (c.factionId === 'mercenary' ||
+        (state.turnState.badOmensFactionId !== c.factionId &&
+          state.factions[c.factionId]?.status !== 'confused')),
+  );
+  if (garrisonCombat.length === 0) {
+    return fail('No eligible combat units inside the castle to sortie.', '17.7.2');
+  }
+
+  const besiegerCheck = evaluateSiegeRequirements(
+    state,
+    catalog,
+    siege.besiegerPlayerId,
+    castleId,
+    { ignoreBadOmens: true },
+  );
+  const besiegerCombat = besiegerCheck.besiegingCounterIds
+    .map((id) => state.counters[id])
+    .filter((c): c is Counter => Boolean(c));
+  if (besiegerCombat.length === 0) {
+    return fail('No besieging units remain around this castle.', '17.7.2');
+  }
+
+  const besiegerHexKeys = new Set(
+    besiegerCombat
+      .filter((c) => c.location.kind === 'hex')
+      .map((c) =>
+        hexKey(
+          (c.location as Extract<Counter['location'], { kind: 'hex' }>).col,
+          (c.location as Extract<Counter['location'], { kind: 'hex' }>).row,
+        ),
+      ),
+  );
+  const besiegerMonarchs = Object.values(state.counters).filter(
+    (c) =>
+      c.type === 'monarch' &&
+      c.ownerPlayerId === siege.besiegerPlayerId &&
+      c.location.kind === 'hex' &&
+      besiegerHexKeys.has(hexKey(c.location.col, c.location.row)),
+  );
+
+  const attStrength = garrisonCombat.length;
+  const defStrength = besiegerCombat.length;
+  let ratioAttMod = 0;
+  let ratioDefMod = 0;
+  if (attStrength > defStrength) {
+    ratioAttMod = Math.floor(attStrength / defStrength) - 1;
+  } else if (defStrength > attStrength) {
+    ratioDefMod = Math.max(1, Math.floor(defStrength / attStrength) - 1);
+  }
+
+  const attPers = explainPersonalityCombatModifier(
+    state,
+    garrisonAll.map((c) => c.id),
+  );
+  const defPers = explainPersonalityCombatModifier(
+    state,
+    [...besiegerCombat, ...besiegerMonarchs].map((c) => c.id),
+  );
+  const attCastaway = hasCastawayMonarchPenalty(
+    state,
+    garrisonCombat.map((c) => c.id),
+  )
+    ? -1
+    : 0;
+  const defCastaway = hasCastawayMonarchPenalty(
+    state,
+    besiegerCombat.map((c) => c.id),
+  )
+    ? -1
+    : 0;
+
+  const attMod = ratioAttMod + attPers.total + attCastaway;
+  const defMod = ratioDefMod + defPers.total + defCastaway;
+
+  const attRoll = rollDie(state.rng, 6);
+  const defRoll = rollDie(attRoll.rng, 6);
+  const attTotal = attRoll.value + attMod;
+  const defTotal = defRoll.value + defMod;
+
+  let attLosses = 0;
+  let defLosses = 0;
+  if (attTotal > defTotal) {
+    defLosses = Math.min(besiegerCombat.length, attTotal - defTotal);
+  } else if (defTotal > attTotal) {
+    attLosses = Math.min(garrisonCombat.length, defTotal - attTotal);
+  } else {
+    const tieLoss = Math.max(1, attTotal);
+    attLosses = Math.min(garrisonCombat.length, tieLoss);
+    defLosses = Math.min(besiegerCombat.length, tieLoss);
+  }
+
+  const sortLossOrder = (list: Counter[]) =>
+    [...list].sort(
+      (a, b) =>
+        (a.isMercenary ? 0 : 1) - (b.isMercenary ? 0 : 1) ||
+        a.abilities.length - b.abilities.length,
+    );
+  const attLost = sortLossOrder(garrisonCombat).slice(0, attLosses);
+  const defLost = sortLossOrder(besiegerCombat).slice(0, defLosses);
+
+  const nextCounters = { ...state.counters };
+  const adriftMonarchRolls: Array<{ readonly mid: CounterId; readonly opp: PlayerId }> = [];
+  for (const c of [...attLost, ...defLost]) {
+    const opp = c.ownerPlayerId === playerId ? siege.besiegerPlayerId : playerId;
+    nextCounters[c.id] = {
+      ...c,
+      ownerPlayerId: c.isMercenary ? null : c.ownerPlayerId,
+      location: c.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
+    };
+    if (c.type === 'fleet') {
+      for (const p of Object.values(nextCounters)) {
+        if (p.location.kind === 'aboardFleet' && p.location.fleetId === c.id) {
+          if (p.type === 'monarch') {
+            adriftMonarchRolls.push({ mid: p.id, opp });
+          } else {
+            nextCounters[p.id] = {
+              ...p,
+              ownerPlayerId: p.isMercenary ? null : p.ownerPlayerId,
+              location: p.isMercenary ? { kind: 'reserve' } : { kind: 'eliminated' },
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // Mark surviving garrison units as having sortied (may exit castle in Step E, no Step F attacks)
+  for (const c of garrisonAll) {
+    const after = nextCounters[c.id];
+    if (after && after.location.kind === 'hex') {
+      nextCounters[c.id] = {
+        ...after,
+        hasAttacked: true,
+        sortiedThisTurn: true,
+      };
+    }
+  }
+
+  let nextState: GameState = {
+    ...state,
+    revision: state.revision + 1,
+    rng: defRoll.rng,
+    counters: nextCounters,
+    turnState: {
+      ...state.turnState,
+      sortiedCastleIds: [...(state.turnState.sortiedCastleIds ?? []), castleId],
+    },
+  };
+
+  const fateNotes: string[] = [];
+  const vpAwards: VpAwardRecord[] = [];
+  for (const { mid, opp } of adriftMonarchRolls) {
+    const res = resolveMonarchFateRoll(nextState, catalog, mid, opp, { adriftAtSea: true });
+    nextState = res.state;
+    if (res.summary) fateNotes.push(res.summary);
+    if (res.vpAward) vpAwards.push(res.vpAward);
+  }
+  if (attLosses > 0) {
+    for (const m of garrisonAll.filter((c) => c.type === 'monarch')) {
+      const res = resolveMonarchFateRoll(nextState, catalog, m.id, siege.besiegerPlayerId);
+      nextState = res.state;
+      if (res.summary) fateNotes.push(res.summary);
+      if (res.vpAward) vpAwards.push(res.vpAward);
+    }
+  }
+  if (defLosses > 0) {
+    const defAffectedKeys = new Set(
+      defLost
+        .filter((c) => c.location.kind === 'hex')
+        .map((c) =>
+          hexKey(
+            (c.location as Extract<Counter['location'], { kind: 'hex' }>).col,
+            (c.location as Extract<Counter['location'], { kind: 'hex' }>).row,
+          ),
+        ),
+    );
+    for (const m of besiegerMonarchs) {
+      if (
+        m.location.kind === 'hex' &&
+        defAffectedKeys.has(hexKey(m.location.col, m.location.row))
+      ) {
+        const res = resolveMonarchFateRoll(nextState, catalog, m.id, playerId);
+        nextState = res.state;
+        if (res.summary) fateNotes.push(res.summary);
+        if (res.vpAward) vpAwards.push(res.vpAward);
+      }
+    }
+  }
+
+  return ok({
+    ...nextState,
+    log: [
+      ...nextState.log,
+      {
+        id: nextState.nextLogId,
+        round: nextState.round,
+        playerId,
+        stage: 'siegeResolution',
+        message: `Siege Sortie from ${castle.name}: Garrison (${attStrength}) rolled ${attRoll.value}${attMod >= 0 ? `+${attMod}` : attMod}=${attTotal} vs Besiegers (${defStrength}) rolled ${defRoll.value}${defMod >= 0 ? `+${defMod}` : defMod}=${defTotal} → Losses: Garrison ${attLosses}, Besiegers ${defLosses}.${fateNotes.length > 0 ? ` ${fateNotes.join(' ')}` : ''}`,
+        ruleRef: '17.7.2',
+        ...(vpAwards.length > 0 ? { vpAwards } : {}),
+      },
+    ],
+    nextLogId: nextState.nextLogId + 1,
   });
 }
 

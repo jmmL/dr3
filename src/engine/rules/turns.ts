@@ -5,16 +5,20 @@ import type {
   FactionId,
   GameOverSummary,
   GameState,
+  PendingDecision,
   PlayerId,
   ReferenceCatalog,
   TurnStage,
+  VpAwardRecord,
 } from '@/engine/types';
 import { MAX_ROUNDS, TURN_STAGES, createFreshTurnStepState, fail, ok } from '@/engine/types';
-import { shuffle } from '@/engine/rng';
+import { nextInt, shuffle } from '@/engine/rng';
 import {
+  activateFactionForPlayer,
   deployIncompetentReserveRegulars,
   evaluateExpiredDeactivationGracePeriods,
   placeReturningAmbassador,
+  releasePrisonerMonarch,
 } from './diplomacy';
 
 export function getActivePlayerId(state: GameState): PlayerId | null {
@@ -86,6 +90,7 @@ function resetPlayerCountersForTurn(
         leaderAssistMonarchId: null,
         transportedThisTurn: false,
         madeSiegeAttackThisTurn: false,
+        sortiedThisTurn: false,
       };
     }
   }
@@ -96,26 +101,51 @@ function resetPlayerCountersForTurn(
  * Rule 12.3.2.5.2 & 28.1.3.3: Remove units of deactivated/confused kingdoms back to reserve
  * at the end of the current player turn (eliminated units stay eliminated; mercenaries stay with owner).
  */
-function withdrawDeactivatedFactions(state: GameState): GameState {
-  if (state.turnState.deactivatedFactionIds.length === 0) {
-    return state;
-  }
+function withdrawDeactivatedFactions(state: GameState, catalog: ReferenceCatalog): GameState {
   const withdrawing = new Set<FactionId>(state.turnState.deactivatedFactionIds);
   const nextCounters: Record<CounterId, Counter> = { ...state.counters };
-  for (const c of Object.values(state.counters)) {
-    if (c.factionId === 'mercenary' || !withdrawing.has(c.factionId)) continue;
-    if (c.location.kind === 'hex' || c.location.kind === 'aboardFleet') {
-      nextCounters[c.id] = {
-        ...c,
-        ownerPlayerId: null,
-        location: { kind: 'reserve' },
-      };
+  let changed = false;
+
+  if (withdrawing.size > 0) {
+    for (const c of Object.values(state.counters)) {
+      if (c.factionId === 'mercenary' || !withdrawing.has(c.factionId)) continue;
+      if (
+        c.location.kind === 'hex' ||
+        c.location.kind === 'aboardFleet' ||
+        c.location.kind === 'castaway'
+      ) {
+        nextCounters[c.id] = {
+          ...c,
+          ownerPlayerId: null,
+          location: { kind: 'reserve' },
+          cannotActUntilRound: null,
+          sortiedThisTurn: false,
+        };
+        changed = true;
+      }
     }
   }
-  return {
-    ...state,
-    counters: nextCounters,
-  };
+
+  let nextState: GameState = changed ? { ...state, counters: nextCounters } : state;
+
+  // Rule 28.3.5.2: Release prisoners whose prison castle is lost, plundered, or captor eliminated
+  for (const c of Object.values(nextState.counters)) {
+    if (c.location.kind !== 'prison') continue;
+    const castle = nextState.castles[c.location.castleId];
+    const captorEliminated = nextState.players[c.location.captorPlayerId]?.eliminated ?? true;
+    if (
+      !castle ||
+      castle.plundered ||
+      castle.controlledByPlayerId !== c.location.captorPlayerId ||
+      withdrawing.has(castle.originalFactionId) ||
+      captorEliminated
+    ) {
+      const rel = releasePrisonerMonarch(nextState, catalog, c.id, 'captor lost prison castle');
+      nextState = rel.state;
+    }
+  }
+
+  return nextState;
 }
 
 /**
@@ -184,8 +214,8 @@ function applyTrollRegeneration(state: GameState, nextPlayerId: PlayerId): GameS
 }
 
 /**
- * Rule 28.1.4: At round start, recover kingdoms whose confusion duration has elapsed,
- * dealing a fresh face-down personality card if available.
+ * Rule 28.1.4 & 17.13.9.4: At round start, recover kingdoms whose confusion or Forced Peace duration
+ * has elapsed, dealing a fresh face-down personality card if available.
  */
 function recoverConfusedKingdoms(state: GameState, nextRound: number): GameState {
   let unused = [...state.unusedPersonalityCardIds];
@@ -193,7 +223,15 @@ function recoverConfusedKingdoms(state: GameState, nextRound: number): GameState
   let changed = false;
 
   for (const f of Object.values(state.factions)) {
-    if (f.status === 'confused' && f.confusionUntilRound !== null && nextRound >= f.confusionUntilRound) {
+    const confusionDone =
+      f.status === 'confused' && f.confusionUntilRound !== null && nextRound >= f.confusionUntilRound;
+    const forcedPeaceDone =
+      f.status === 'neutral' &&
+      f.forcedPeaceUntilRound !== undefined &&
+      f.forcedPeaceUntilRound !== null &&
+      nextRound >= f.forcedPeaceUntilRound;
+
+    if (confusionDone || forcedPeaceDone) {
       changed = true;
       const newPersonality = unused.length > 0 ? unused[0]! : f.personalityCardId;
       if (unused.length > 0) {
@@ -204,6 +242,7 @@ function recoverConfusedKingdoms(state: GameState, nextRound: number): GameState
         status: 'neutral',
         controllerPlayerId: null,
         confusionUntilRound: null,
+        forcedPeaceUntilRound: null,
         personalityCardId: newPersonality,
         personalityRevealed: false,
       };
@@ -378,7 +417,7 @@ export function endPlayerTurn(
   }
 
   // Withdraw any kingdoms deactivated during this turn
-  const cleaned = withdrawDeactivatedFactions(state);
+  const cleaned = withdrawDeactivatedFactions(state, catalog);
 
   // Advance to the next non-eliminated player in this round's order
   let nextTurnIndex = cleaned.turnOrderIndex + 1;
@@ -447,6 +486,24 @@ export function endPlayerTurn(
   const nextCounters = resetPlayerCountersForTurn(recovered.counters, firstPlayerId);
   const orderLabel = orderDraw.value.map((pid) => recovered.players[pid]!.name).join(' → ');
 
+  // Rule 28.2.7: Optional unanimous player re-entry vote for players eliminated in previous round
+  const reentryDecisions: PendingDecision[] = [];
+  if (recovered.options?.allowPlayerReentry && listAvailableReentryFactions(recovered, nextRound).length > 0) {
+    for (const elimPid of recovered.playerIds) {
+      const elimPlayer = recovered.players[elimPid]!;
+      if (elimPlayer.eliminated && elimPlayer.eliminatedRound === cleaned.round) {
+        reentryDecisions.push({
+          id: `reentry:${nextRound}:${elimPid}`,
+          kind: 'player_reentry_vote',
+          playerId: eligiblePlayers[0]!,
+          eliminatedPlayerId: elimPid,
+          remainingVoterIds: eligiblePlayers.slice(1),
+          ruleRef: '28.2.7',
+        });
+      }
+    }
+  }
+
   const logEntry = {
     id: recovered.nextLogId,
     round: nextRound,
@@ -466,9 +523,227 @@ export function endPlayerTurn(
     stage: 'rollEvents',
     turnState: createFreshTurnStepState(),
     counters: nextCounters,
+    pendingDecisions: [...recovered.pendingDecisions, ...reentryDecisions],
     log: [...recovered.log, logEntry],
     nextLogId: recovered.nextLogId + 1,
   };
 
   return ok(applyTurnStartHooks(nextRoundState, catalog, firstPlayerId));
+}
+
+export function listAvailableReentryFactions(
+  state: Pick<GameState, 'factions' | 'round'>,
+  atRound = state.round,
+): FactionId[] {
+  return Object.values(state.factions)
+    .filter(
+      (f) =>
+        f.status === 'neutral' &&
+        !f.confusionUntilRound &&
+        (!f.forcedPeaceUntilRound || atRound >= f.forcedPeaceUntilRound),
+    )
+    .map((f) => f.id)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Optional Rule 28.2.7: Resolve one voter's ballot for an eliminated player's re-entry.
+ */
+export function resolvePlayerReentryVote(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  approve: boolean,
+): DomainResult<GameState> {
+  if (state.phase !== 'playing') {
+    return fail('Player re-entry votes only occur during active play.', '28.2.7');
+  }
+  const decision = state.pendingDecisions[0];
+  if (!decision || decision.kind !== 'player_reentry_vote' || decision.playerId !== playerId) {
+    return fail('No player re-entry vote is pending for you.', '28.2.7');
+  }
+
+  const voter = state.players[playerId]!;
+  const elimPlayer = state.players[decision.eliminatedPlayerId]!;
+  const restPending = state.pendingDecisions.slice(1);
+
+  if (!approve) {
+    return ok({
+      ...state,
+      revision: state.revision + 1,
+      pendingDecisions: restPending,
+      log: [
+        ...state.log,
+        {
+          id: state.nextLogId,
+          round: state.round,
+          playerId,
+          stage: state.stage,
+          message: `${voter.name} vetoed ${elimPlayer.name}'s re-entry into the game.`,
+          ruleRef: '28.2.7',
+        },
+      ],
+      nextLogId: state.nextLogId + 1,
+    });
+  }
+
+  if (decision.remainingVoterIds.length > 0) {
+    const nextVoterId = decision.remainingVoterIds[0]!;
+    const updatedDecision: PendingDecision = {
+      ...decision,
+      playerId: nextVoterId,
+      remainingVoterIds: decision.remainingVoterIds.slice(1),
+    };
+    const nextPending = [updatedDecision, ...restPending];
+    return ok({
+      ...state,
+      revision: state.revision + 1,
+      pendingDecisions: nextPending,
+      log: [
+        ...state.log,
+        {
+          id: state.nextLogId,
+          round: state.round,
+          playerId,
+          stage: state.stage,
+          message: `${voter.name} approved ${elimPlayer.name}'s re-entry (awaiting remaining votes).`,
+          ruleRef: '28.2.7',
+        },
+      ],
+      nextLogId: state.nextLogId + 1,
+    });
+  }
+
+  // Unanimous approval achieved — assign random available non-confused/non-forced-peace neutral kingdom
+  const available = listAvailableReentryFactions(state);
+  if (available.length === 0) {
+    return ok({
+      ...state,
+      revision: state.revision + 1,
+      pendingDecisions: restPending,
+      log: [
+        ...state.log,
+        {
+          id: state.nextLogId,
+          round: state.round,
+          playerId,
+          stage: state.stage,
+          message: `Unanimous approval for ${elimPlayer.name}, but no eligible neutral kingdom remains available.`,
+          ruleRef: '28.2.7',
+        },
+      ],
+      nextLogId: state.nextLogId + 1,
+    });
+  }
+
+  const pick = nextInt(state.rng, available.length);
+  const newFactionId = available[pick.value]!;
+  const newFactionDef = catalog.factions.get(newFactionId)!;
+  const oldVp = elimPlayer.victoryPoints;
+
+  // Clear any leftover ambassador ownership from the player's old faction and strip personality before activation
+  const cleanedCounters = { ...state.counters };
+  for (const c of Object.values(cleanedCounters)) {
+    if (c.type === 'ambassador' && c.ownerPlayerId === elimPlayer.id) {
+      cleanedCounters[c.id] = {
+        ...c,
+        ownerPlayerId: null,
+        location: { kind: 'reserve' },
+      };
+    }
+  }
+
+  const clearedState: GameState = {
+    ...state,
+    rng: pick.rng,
+    pendingDecisions: restPending,
+    counters: cleanedCounters,
+    players: {
+      ...state.players,
+      [elimPlayer.id]: {
+        ...elimPlayer,
+        eliminated: false,
+        eliminatedRound: null,
+        homeFactionId: newFactionId,
+        victoryPoints: 0,
+      },
+    },
+    factions: {
+      ...state.factions,
+      [newFactionId]: {
+        ...state.factions[newFactionId]!,
+        personalityCardId: null,
+        personalityRevealed: false,
+        ambassadorLocation: { kind: 'home' },
+        ambassadorRecoveryRound: null,
+      },
+    },
+  };
+
+  let nextState = activateFactionForPlayer(clearedState, catalog, newFactionId, elimPlayer.id, true);
+  nextState = {
+    ...nextState,
+    factions: {
+      ...nextState.factions,
+      [newFactionId]: {
+        ...nextState.factions[newFactionId]!,
+        status: 'player',
+        controllerPlayerId: elimPlayer.id,
+        personalityCardId: null,
+        personalityRevealed: false,
+      },
+    },
+    roundOrder: nextState.roundOrder.includes(elimPlayer.id)
+      ? nextState.roundOrder
+      : [...nextState.roundOrder, elimPlayer.id],
+  };
+
+  // Place the new kingdom's ambassador on its home royal castle (or reserve if occupied)
+  const newAmb = Object.values(nextState.counters).find(
+    (c) => c.type === 'ambassador' && c.factionId === newFactionId,
+  );
+  if (newAmb) {
+    nextState = {
+      ...nextState,
+      counters: {
+        ...nextState.counters,
+        [newAmb.id]: {
+          ...newAmb,
+          ownerPlayerId: elimPlayer.id,
+        },
+      },
+    };
+    const ambPlace = placeReturningAmbassador(nextState, catalog, elimPlayer.id);
+    nextState = ambPlace.state;
+  }
+
+  const vpAwards: VpAwardRecord[] | undefined =
+    oldVp > 0
+      ? [
+          {
+            playerId: elimPlayer.id,
+            amount: -oldVp,
+            cause: 'reentry_reset',
+            targetId: newFactionId,
+          },
+        ]
+      : undefined;
+
+  return ok({
+    ...nextState,
+    revision: nextState.revision + 1,
+    log: [
+      ...nextState.log,
+      {
+        id: nextState.nextLogId,
+        round: nextState.round,
+        playerId,
+        stage: nextState.stage,
+        message: `${elimPlayer.name} unanimously re-entered the game controlling ${newFactionDef.name} with 0 VP!`,
+        ruleRef: '28.2.7',
+        ...(vpAwards ? { vpAwards } : {}),
+      },
+    ],
+    nextLogId: nextState.nextLogId + 1,
+  });
 }
