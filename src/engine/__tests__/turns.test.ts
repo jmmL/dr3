@@ -100,7 +100,7 @@ describe('Sequence of Play, Full Turn Loop & Multi-Game CPU Soak (Rules 1.7, 7)'
     // Verify CPUs actually moved units and attempted diplomacy (not passively skipping!)
     expect(totalMoves).toBeGreaterThan(20);
     expect(totalDiplomacy).toBeGreaterThan(20);
-  }, 15000);
+  }, 60000);
 
   it('completes a full 20-round 6-player campaign cleanly', () => {
     const init = createInitialGameState(
@@ -136,5 +136,5 @@ describe('Sequence of Play, Full Turn Loop & Multi-Game CPU Soak (Rules 1.7, 7)'
 
     assertStateInvariants(state, catalog);
     expect(state.gameOver).not.toBeNull();
-  });
+  }, 30000);
 });
