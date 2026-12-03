@@ -10,10 +10,11 @@ import {
   mapHexPolygonPoints,
 } from '@/ui/map-calibration';
 import { useMapCamera } from '@/ui/useMapCamera';
-import { CrosshairIcon, GridIcon } from './Icons';
+import { useBoardKeyboard } from '@/ui/useBoardKeyboard';
 import { CounterChitLayer } from './CounterChitLayer';
 import { MapAuditLegend, MapAuditSvgLayer, buildAuditGeometry } from './MapAuditLayer';
 import { MapCanvasLayer, useDevicePixelRatio } from './MapCanvasLayer';
+import { MapToolbar } from './MapToolbar';
 
 interface HexBoardProps {
   readonly view: PlayerView;
@@ -89,38 +90,34 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     }
   }, [viewerHomeFactionId, view.phase, view.revision, focusHex.col, focusHex.row, cal, cam]);
 
+  const boardKeyboard = useBoardKeyboard({
+    view,
+    catalog,
+    cal,
+    selectedHex,
+    focusHex,
+    zoomByStep: cam.zoomByStep,
+    fitToViewport: cam.fitToViewport,
+    panBy: cam.panBy,
+    centerOnMapPoint: cam.centerOnMapPoint,
+    onSelectHex,
+    onHoverHexKey: (k) => onHoverHexKey?.(k),
+    onToggleGrid: () => setShowGrid((v) => !v),
+    onToggleAudit: () => setShowAudit((v) => !v),
+  });
+
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
-        return;
-      }
-      if (event.key === '+' || event.key === '=') {
-        event.preventDefault();
-        cam.zoomByStep(1.22);
-      } else if (event.key === '-' || event.key === '_') {
-        event.preventDefault();
-        cam.zoomByStep(1 / 1.22);
-      } else if (event.key === '0') {
-        event.preventDefault();
-        cam.fitToViewport();
-      } else if (event.key === 'g' || event.key === 'G') {
-        setShowGrid((v) => !v);
-      } else if (event.key === 'a' || event.key === 'A') {
-        setShowAudit((v) => !v);
-      } else if (event.key === 'ArrowLeft') {
-        cam.panBy(90, 0);
-      } else if (event.key === 'ArrowRight') {
-        cam.panBy(-90, 0);
-      } else if (event.key === 'ArrowUp') {
-        cam.panBy(0, 90);
-      } else if (event.key === 'ArrowDown') {
-        cam.panBy(0, -90);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cam]);
+    window.addEventListener('keydown', boardKeyboard.handleKeyDown);
+    return () => window.removeEventListener('keydown', boardKeyboard.handleKeyDown);
+  }, [boardKeyboard.handleKeyDown]);
+
+  const cursorPoints = useMemo(
+    () =>
+      boardKeyboard.cursorHex
+        ? mapHexPolygonPoints(boardKeyboard.cursorHex.col, boardKeyboard.cursorHex.row, cal)
+        : null,
+    [boardKeyboard.cursorHex, cal],
+  );
 
   const auditGeometry = useMemo(() => {
     if (!showAudit) return null;
@@ -181,6 +178,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
 
   const handleHexClick = (col: number, row: number) => {
     if (cam.consumeClickSuppression()) return;
+    boardKeyboard.setCursorHex({ col, row });
     onSelectHex({ col, row });
   };
 
@@ -203,6 +201,9 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         ref={cam.viewportRef}
         className={`board-viewport ${cam.isDragging ? 'board-viewport--dragging' : ''}`}
         data-testid="board-viewport"
+        tabIndex={0}
+        role="application"
+        aria-label="Interactive hex map of Minaria. Arrow keys pan, Shift+Arrow moves hex cursor, Enter or Space selects hex, N and P cycle friendly stacks."
         onPointerDown={cam.handlePointerDown}
         onPointerMove={cam.handlePointerMove}
         onPointerUp={cam.handlePointerUpOrCancel}
@@ -342,6 +343,15 @@ export const HexBoard: React.FC<HexBoardProps> = ({
 
             <CounterChitLayer stacksByHex={stacksByHex} view={view} catalog={catalog} selectedKey={selectedKey} />
 
+            {cursorPoints && (
+              <polygon
+                points={cursorPoints}
+                className="hex-cell--kbd-focus"
+                data-testid="keyboard-focus-hex"
+                pointerEvents="none"
+              />
+            )}
+
             {hoveredDest && hoveredDestHex && pathPreviewPoints && (() => {
               const tipText = `${hoveredDest.cost} MP · ${hoveredDestHex.terrains.join('/').replace(/_/g, ' ')}${hoveredDest.mustStop ? ' · STOP' : ''}`;
               const tipWidth = Math.max(118, Math.round(tipText.length * 6.5 + 18));
@@ -363,31 +373,18 @@ export const HexBoard: React.FC<HexBoardProps> = ({
           <MapAuditLegend report={auditGeometry.report} showAuditLabels={showAuditLabels} onToggleLabels={setShowAuditLabels} />
         )}
 
-        <div className={`map-controls ${drawerOpen ? 'map-controls--drawer-open' : ''}`} role="toolbar" aria-label="Map navigation controls">
-          <button type="button" className="seg-btn" onClick={() => cam.zoomByStep(1 / 1.25)} aria-label="Zoom out" title="Zoom out (-)">
-            −
-          </button>
-          <span className="seg-readout" data-testid="zoom-readout">
-            {cam.zoomPercent}%
-          </span>
-          <button type="button" className="seg-btn" onClick={() => cam.zoomByStep(1.25)} aria-label="Zoom in" title="Zoom in (+)">
-            +
-          </button>
-          <button type="button" className="seg-btn" onClick={() => cam.fitToViewport()} title="Fit full map (0)">
-            Fit
-          </button>
-          <button type="button" className="seg-btn" onClick={handleCenterOnFocus} title="Center on active stack / capital">
-            <CrosshairIcon size={13} />
-            <span>Center</span>
-          </button>
-          <button type="button" className={`seg-btn ${showGrid ? 'seg-btn--active' : ''}`} onClick={() => setShowGrid((v) => !v)} aria-pressed={showGrid} title="Toggle SVG hex grid (G)">
-            <GridIcon size={13} />
-            <span>Grid</span>
-          </button>
-          <button type="button" className={`seg-btn ${showAudit ? 'seg-btn--active' : ''}`} data-testid="toggle-audit-btn" onClick={() => setShowAudit((v) => !v)} aria-pressed={showAudit} title="Toggle edge & terrain audit overlay (A)">
-            <span>Audit</span>
-          </button>
-        </div>
+        <MapToolbar
+          drawerOpen={drawerOpen}
+          zoomPercent={cam.zoomPercent}
+          showGrid={showGrid}
+          showAudit={showAudit}
+          onZoomOut={() => cam.zoomByStep(1 / 1.25)}
+          onZoomIn={() => cam.zoomByStep(1.25)}
+          onFit={() => cam.fitToViewport()}
+          onCenter={handleCenterOnFocus}
+          onToggleGrid={() => setShowGrid((v) => !v)}
+          onToggleAudit={() => setShowAudit((v) => !v)}
+        />
       </div>
     </section>
   );

@@ -13,7 +13,7 @@ import type {
 } from '@/engine/types';
 import { fail, ok } from '@/engine/types';
 import { rollDie, shuffle } from '@/engine/rng';
-import { getActivePlayerId } from './turns';
+import { evacuateOrphanedPassenger, getActivePlayerId } from './turns';
 import {
   PERSONALITY_IDS,
   evaluateDiplomacyFailureConsequence,
@@ -1164,30 +1164,49 @@ export function attemptDiplomacy(
         const switchedHexKeys = new Set<string>();
 
         for (const c of Object.values(switchedCounters)) {
-          if (c.factionId !== targetFactionId) continue;
-          if (c.location.kind === 'hex') {
-            switchedHexKeys.add(`${c.location.col},${c.location.row}`);
-            switchedCounters[c.id] = {
-              ...c,
-              ownerPlayerId: playerId,
-              cannotActUntilRound: state.round + 1,
-            };
-          } else if (c.location.kind === 'aboardFleet') {
-            const parentFleet = switchedCounters[c.location.fleetId];
-            if (parentFleet && parentFleet.ownerPlayerId !== playerId) {
+          if (c.factionId !== targetFactionId || c.location.kind !== 'hex') continue;
+          switchedHexKeys.add(`${c.location.col},${c.location.row}`);
+          switchedCounters[c.id] = {
+            ...c,
+            ownerPlayerId: playerId,
+            cannotActUntilRound: state.round + 1,
+          };
+        }
+
+        for (const c of Object.values(switchedCounters)) {
+          if (c.location.kind !== 'aboardFleet') continue;
+          const parentFleet = switchedCounters[c.location.fleetId];
+          if (c.factionId === targetFactionId) {
+            if (parentFleet && parentFleet.location.kind === 'hex' && parentFleet.ownerPlayerId === playerId) {
+              switchedCounters[c.id] = {
+                ...c,
+                ownerPlayerId: playerId,
+                cannotActUntilRound: state.round + 1,
+              };
+            } else {
               switchedCounters[c.id] = {
                 ...c,
                 ownerPlayerId: null,
                 location: { kind: 'reserve' },
                 cannotActUntilRound: null,
               };
-            } else {
-              switchedCounters[c.id] = {
-                ...c,
-                ownerPlayerId: playerId,
-                cannotActUntilRound: state.round + 1,
-              };
             }
+          } else if (
+            !parentFleet ||
+            parentFleet.location.kind !== 'hex' ||
+            parentFleet.ownerPlayerId !== c.ownerPlayerId
+          ) {
+            const fleetCoord =
+              parentFleet?.location.kind === 'hex'
+                ? { col: parentFleet.location.col, row: parentFleet.location.row }
+                : null;
+            switchedCounters[c.id] = evacuateOrphanedPassenger(
+              nextState,
+              catalog,
+              switchedCounters,
+              c,
+              fleetCoord,
+            );
           }
         }
 

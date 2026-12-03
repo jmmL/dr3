@@ -124,16 +124,47 @@ export function canEndMovementAtHex(
   row: number,
   occupancyIndex?: ReadonlyMap<string, readonly Counter[]>,
 ): { readonly ok: boolean; readonly reason?: string } {
-  const movingIds = new Set(movingCounters.map((c) => c.id));
+  // Allied stacking restriction (Rule 24.2.2): different non-mercenary kingdoms cannot share a hex
+  let myKingdom: FactionId | undefined;
+  if (movingCounters.length === 1) {
+    const single = movingCounters[0]!;
+    if (!single.isMercenary && single.factionId !== 'mercenary') {
+      myKingdom = single.factionId;
+    }
+  } else {
+    for (let i = 0; i < movingCounters.length; i += 1) {
+      const c = movingCounters[i]!;
+      if (c.isMercenary || c.factionId === 'mercenary') continue;
+      if (myKingdom === undefined) {
+        myKingdom = c.factionId;
+      } else if (c.factionId !== myKingdom) {
+        return { ok: false, reason: 'Units from different allied kingdoms cannot stack together.' };
+      }
+    }
+  }
+
   const rawOccupants = occupancyIndex
-    ? (occupancyIndex.get(hexKey(col, row)) ?? [])
+    ? occupancyIndex.get(hexKey(col, row))
     : getCountersAtHex(state, col, row);
-  const occupants = rawOccupants.filter((c) => !movingIds.has(c.id));
+  if (!rawOccupants || rawOccupants.length === 0) {
+    return { ok: true };
+  }
 
-  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
+  let isFleetMove = true;
+  for (let i = 0; i < movingCounters.length; i += 1) {
+    if (movingCounters[i]!.type !== 'fleet') {
+      isFleetMove = false;
+      break;
+    }
+  }
 
-  // Check enemy presence
-  for (const occ of occupants) {
+  const singleMovingId = movingCounters.length === 1 ? movingCounters[0]!.id : null;
+  const movingIds = singleMovingId === null ? new Set(movingCounters.map((c) => c.id)) : null;
+
+  for (let i = 0; i < rawOccupants.length; i += 1) {
+    const occ = rawOccupants[i]!;
+    if (singleMovingId !== null ? occ.id === singleMovingId : movingIds!.has(occ.id)) continue;
+
     if (occ.ownerPlayerId !== null && occ.ownerPlayerId !== playerId) {
       if (occ.type === 'army' || occ.type === 'fleet') {
         if (isFleetMove && occ.type === 'army') {
@@ -142,34 +173,19 @@ export function canEndMovementAtHex(
         return { ok: false, reason: 'Cannot enter a hex occupied by enemy combat units.' };
       }
     }
-  }
 
-  // Allied stacking restriction (Rule 24.2.2): different non-mercenary kingdoms cannot share a hex at end of movement
-  const movingKingdoms = new Set<FactionId>();
-  for (const c of movingCounters) {
-    if (!c.isMercenary && c.factionId !== 'mercenary') {
-      movingKingdoms.add(c.factionId);
-    }
-  }
-  if (movingKingdoms.size > 1) {
-    return { ok: false, reason: 'Units from different allied kingdoms cannot stack together.' };
-  }
-
-  if (movingKingdoms.size === 1) {
-    const myKingdom = Array.from(movingKingdoms)[0]!;
-    for (const occ of occupants) {
-      if (
-        occ.ownerPlayerId === playerId &&
-        !occ.isMercenary &&
-        occ.factionId !== 'mercenary' &&
-        occ.factionId !== myKingdom &&
-        occ.type !== 'ambassador'
-      ) {
-        return {
-          ok: false,
-          reason: 'Units from different allied kingdoms cannot end movement in the same hex.',
-        };
-      }
+    if (
+      myKingdom !== undefined &&
+      occ.ownerPlayerId === playerId &&
+      !occ.isMercenary &&
+      occ.factionId !== 'mercenary' &&
+      occ.factionId !== myKingdom &&
+      occ.type !== 'ambassador'
+    ) {
+      return {
+        ok: false,
+        reason: 'Units from different allied kingdoms cannot end movement in the same hex.',
+      };
     }
   }
 
@@ -180,20 +196,20 @@ export function canEndMovementAtHex(
  * Checks whether `movingCounters` may PASS THROUGH `(col, row)`.
  */
 function canPassThroughHex(
-  state: GameState,
   playerId: PlayerId,
-  movingCounters: readonly Counter[],
+  movingIds: ReadonlySet<string>,
+  isLoneLeader: boolean,
+  isFleetMove: boolean,
   col: number,
   row: number,
   occupancyIndex: ReadonlyMap<string, readonly Counter[]>,
 ): boolean {
-  const movingIds = new Set(movingCounters.map((c) => c.id));
-  const occupants = (occupancyIndex.get(hexKey(col, row)) ?? []).filter((c) => !movingIds.has(c.id));
-  void state;
-  const isLoneLeader = movingCounters.length === 1 && movingCounters[0]!.type === 'monarch';
-  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
+  const occupants = occupancyIndex.get(hexKey(col, row));
+  if (!occupants || occupants.length === 0) return true;
 
-  for (const occ of occupants) {
+  for (let i = 0; i < occupants.length; i += 1) {
+    const occ = occupants[i]!;
+    if (movingIds.has(occ.id)) continue;
     if (occ.ownerPlayerId !== null && occ.ownerPlayerId !== playerId) {
       if (isLoneLeader) {
         // Rule 26.5: lone leader may pass through enemy stack (triggers fate roll on move execution)
@@ -276,6 +292,23 @@ export function findReachableHexes(
 
   const startKey = hexKey(startCol, startRow);
   const occupancyIndex = indexCountersByHex(state);
+  const movingIds = new Set(movingCounters.map((c) => c.id));
+  const isLoneLeader = movingCounters.length === 1 && movingCounters[0]!.type === 'monarch';
+  const isFleetMove = movingCounters.every((c) => c.type === 'fleet');
+  const stepProfiles: Counter[] = [];
+  if (movingCounters.length === 1) {
+    stepProfiles.push(movingCounters[0]!);
+  } else {
+    const seenProfiles = new Set<string>();
+    for (const c of movingCounters) {
+      const profileKey = `${c.type}|${c.factionId}|${c.isMercenary ? 1 : 0}|${c.abilities.join(',')}`;
+      if (!seenProfiles.has(profileKey)) {
+        seenProfiles.add(profileKey);
+        stepProfiles.push(c);
+      }
+    }
+  }
+
   const bestCost = new Map<string, number>([[startKey, 0]]);
   const parentMap = new Map<string, string>();
   const heap = new MinHeap();
@@ -325,9 +358,10 @@ export function findReachableHexes(
 
       if (
         !canPassThroughHex(
-          state,
           playerId,
-          movingCounters,
+          movingIds,
+          isLoneLeader,
+          isFleetMove,
           nextCoord.col,
           nextCoord.row,
           occupancyIndex,
@@ -336,16 +370,16 @@ export function findReachableHexes(
         continue;
       }
 
-      // Compute worst-case step cost across moving units
+      // Compute worst-case step cost across deduplicated unit profiles
       let stepCost = 0;
       let stepMustStop = false;
       let passable = true;
 
-      for (const c of movingCounters) {
+      for (let i = 0; i < stepProfiles.length; i += 1) {
         const res = computeTerrainStepCost(
           catalog,
           state,
-          c,
+          stepProfiles[i]!,
           fromHex,
           nextHex,
           playerId,

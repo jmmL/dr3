@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { PlayerView, ReferenceCatalog, TurnStage } from '@/engine/types';
 import { MAX_ROUNDS, TURN_STAGES } from '@/engine/types';
 import { MenuIcon, PanelRightIcon, UndoIcon } from './Icons';
+import { FactionBadge } from './FactionBadge';
 
 interface TurnHudProps {
   readonly view: PlayerView;
@@ -87,17 +88,24 @@ export const TurnHud: React.FC<TurnHudProps> = ({
         </span>
         <span className="bar-sep" aria-hidden="true" />
         <span className="actor-readout" data-testid="active-player-indicator">
-          {activeFaction && (
-            <span className="faction-swatch" style={{ backgroundColor: activeFaction.color }} />
-          )}
+          {activeFaction && <FactionBadge factionId={activeFaction.id} catalog={catalog} compact />}
           <span>
             {view.phase === 'gameover'
               ? 'Campaign Complete'
-              : cpuThinking
-                ? `${activePlayer?.name ?? 'CPU'} (${activeFaction?.name ?? ''})…`
-                : `${activePlayer?.name ?? ''} · ${activeFaction?.name ?? ''}`}
+              : `${activePlayer?.name ?? ''} · ${activeFaction?.name ?? ''}`}
           </span>
         </span>
+        {cpuThinking && view.phase !== 'gameover' && (
+          <span
+            className="cpu-thinking-pill"
+            role="status"
+            aria-live="polite"
+            data-testid="cpu-thinking-indicator"
+          >
+            <span className="cpu-spinner" aria-hidden="true" />
+            <span>CPU thinking</span>
+          </span>
+        )}
       </div>
 
       <nav className="stage-stepper" aria-label="Turn stages">
@@ -117,6 +125,7 @@ export const TurnHud: React.FC<TurnHudProps> = ({
                 .join(' ')}
               data-stage={stage}
               data-active={isCurrent ? 'true' : undefined}
+              aria-current={isCurrent ? 'step' : undefined}
               title={`${info.letter}. ${info.label}`}
             >
               <span className="step-letter">{info.letter}</span>
@@ -143,14 +152,34 @@ export const TurnHud: React.FC<TurnHudProps> = ({
             type="button"
             className={`btn-bar ${menuOpen ? 'btn-bar--active' : ''}`}
             data-testid="game-menu-btn"
+            aria-haspopup="menu"
             aria-expanded={menuOpen}
+            aria-controls="game-menu-dropdown"
             onClick={() => setMenuOpen((o) => !o)}
           >
             <MenuIcon size={13} />
             <span>Menu</span>
           </button>
           {menuOpen && (
-            <div className="dropdown-menu" role="menu" data-testid="game-menu-dropdown">
+            <div
+              id="game-menu-dropdown"
+              className="dropdown-menu"
+              role="menu"
+              data-testid="game-menu-dropdown"
+              onKeyDown={(e) => {
+                const items = Array.from(
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+                );
+                const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+                if (e.key === 'ArrowDown' && items.length > 0) {
+                  e.preventDefault();
+                  items[(curIdx + 1) % items.length]!.focus();
+                } else if (e.key === 'ArrowUp' && items.length > 0) {
+                  e.preventDefault();
+                  items[(curIdx - 1 + items.length) % items.length]!.focus();
+                }
+              }}
+            >
               <button type="button" role="menuitem" onClick={() => runMenuAction(onSave)}>
                 Save to Slot A
               </button>
@@ -184,6 +213,7 @@ export const TurnHud: React.FC<TurnHudProps> = ({
           data-testid="toggle-drawer-btn"
           onClick={onToggleDrawer}
           aria-pressed={drawerOpen}
+          aria-label={drawerOpen ? 'Hide side panel' : 'Show side panel'}
           title={drawerOpen ? 'Hide side panel' : 'Show side panel'}
         >
           <PanelRightIcon size={14} />

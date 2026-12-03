@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -31,8 +31,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build static app
-        run: npm run build
+      - name: Conformance validation
+        run: python3 scripts/validate_conformance_suite.py
+
+      - name: Lint, test, and build
+        run: npm run verify:base
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium webkit firefox
+
+      - name: Run cross-browser E2E gate
+        run: npm run test:e2e
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
@@ -40,7 +49,7 @@ jobs:
           path: dist
 
   deploy:
-    needs: build
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

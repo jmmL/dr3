@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { DEV_SCENARIOS, type DevScenarioId } from '@/engine/scenarios/dev-scenarios';
 
 interface DevScenariosModalProps {
@@ -10,6 +10,16 @@ export const DevScenariosModal: React.FC<DevScenariosModalProps> = ({
   onSelectScenario,
   onClose,
 }) => {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   return (
     <div
       className="modal-backdrop"

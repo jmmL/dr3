@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadReferenceCatalog } from '@/data/load-refs';
 import { createInitialGameState } from '@/engine/rules/setup';
 import { applyAction } from '@/engine/reduce';
+import { getLegalActions } from '@/engine/legal';
 import { getPlayerView } from '@/engine/view';
+import { CpuWorkerClient } from '@/ai/cpu-worker-client';
 import { getActivePlayerId } from '@/engine/rules/turns';
 import {
   computeRemainingZornHexes,
@@ -23,7 +25,6 @@ import { evaluateSiegeRequirements } from '@/engine/rules/siege';
 import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
 import { getHex, getNeighborCoords } from '@/engine/map/hex-grid';
 import { canUnitCrossHexsideForCombat } from '@/engine/map/terrain';
-import { pickCpuActionFromState } from '@/ai/cpu-driver';
 import { buildDevScenario, type DevScenarioId } from '@/engine/scenarios/dev-scenarios';
 import {
   buildRegressionTestFixture,
@@ -81,7 +82,18 @@ export function useGameSession() {
   const [selectedHex, setSelectedHex] = useState<HexCoord | null>(null);
   const [selectedCounterIds, setSelectedCounterIds] = useState<CounterId[]>([]);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [cpuThinking, setCpuThinking] = useState(false);
   const skipNextSelectionClearRef = useRef(false);
+  const workerClientRef = useRef<CpuWorkerClient | null>(null);
+  if (!workerClientRef.current) {
+    workerClientRef.current = new CpuWorkerClient(catalog);
+  }
+
+  useEffect(() => {
+    return () => {
+      workerClientRef.current?.dispose();
+    };
+  }, []);
 
   const view = useMemo(() => getPlayerView(state, HUMAN_PLAYER_ID), [state]);
   const activePlayerId = getActivePlayerId(state);
@@ -120,15 +132,46 @@ export function useGameSession() {
   );
 
   useEffect(() => {
-    if (!isCpuTurn || !activePlayerId) return;
-    const timer = window.setTimeout(() => {
-      const action = pickCpuActionFromState(state, activePlayerId, catalog);
-      if (action) {
-        dispatchAction(action, false);
+    if (!isCpuTurn || !activePlayerId) {
+      setCpuThinking(false);
+      return;
+    }
+    const client = workerClientRef.current!;
+    let cancelled = false;
+    setCpuThinking(true);
+    const expectedRevision = state.revision;
+    const cpuView = getPlayerView(state, activePlayerId);
+    const legalActions = getLegalActions(state, activePlayerId, catalog);
+    let minDelayTimer: number | null = null;
+    const delayPromise = new Promise<void>((resolve) => {
+      minDelayTimer = window.setTimeout(resolve, 120);
+    });
+
+    void Promise.all([client.requestAction(cpuView, legalActions), delayPromise]).then(([action]) => {
+      if (cancelled) return;
+      if (!action) {
+        setCpuThinking(false);
+        return;
       }
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [isCpuTurn, activePlayerId, state, catalog, dispatchAction]);
+      setState((prev) => {
+        if (prev.revision !== expectedRevision) return prev;
+        const result = applyAction(prev, action, catalog);
+        if (!result.ok) {
+          setStatusMessage(result.reason);
+          return prev;
+        }
+        setStatusMessage(null);
+        setUndoHistory(createUndoHistory());
+        return result.value;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      if (minDelayTimer !== null) window.clearTimeout(minDelayTimer);
+      client.cancelPending();
+    };
+  }, [isCpuTurn, activePlayerId, state, catalog]);
 
   useEffect(() => {
     if (skipNextSelectionClearRef.current) {
@@ -332,6 +375,8 @@ export function useGameSession() {
     seed: string;
     allowPlayerReentry?: boolean;
   }) => {
+    workerClientRef.current?.cancelPending();
+    setCpuThinking(false);
     setState(
       buildInitialState(opts.humanFaction, opts.cpuFaction, opts.seed, opts.allowPlayerReentry),
     );
@@ -344,6 +389,8 @@ export function useGameSession() {
   const undo = () => {
     const popped = popUndo(undoHistory);
     if (!popped) return;
+    workerClientRef.current?.cancelPending();
+    setCpuThinking(false);
     setState(popped.state);
     setUndoHistory(popped.history);
     setSelectedCounterIds([]);
@@ -361,6 +408,8 @@ export function useGameSession() {
       setStatusMessage(res.reason);
       return;
     }
+    workerClientRef.current?.cancelPending();
+    setCpuThinking(false);
     setState(res.value);
     setUndoHistory(createUndoHistory());
     setSelectedCounterIds([]);
@@ -385,6 +434,8 @@ export function useGameSession() {
       setStatusMessage(res.reason);
       return;
     }
+    workerClientRef.current?.cancelPending();
+    setCpuThinking(false);
     setState(res.value);
     setUndoHistory(createUndoHistory());
     setSelectedCounterIds([]);
@@ -392,6 +443,8 @@ export function useGameSession() {
   };
 
   const loadScenario = (id: DevScenarioId) => {
+    workerClientRef.current?.cancelPending();
+    setCpuThinking(false);
     const built = buildDevScenario(id, catalog);
     if (
       built.selectHex &&
@@ -435,6 +488,7 @@ export function useGameSession() {
     view,
     isHumanTurn,
     isCpuTurn,
+    cpuThinking,
     canUndo: undoHistory.past.length > 0 && isHumanTurn,
     selectedHex,
     selectedCounterIds,
