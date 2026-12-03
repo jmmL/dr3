@@ -20,6 +20,7 @@ import {
 import { rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
 import { PERSONALITY_IDS } from './personalities';
+import { grantDeactivationGraceIfOccupied } from './diplomacy';
 
 export interface SiegeValidation {
   readonly ok: boolean;
@@ -373,7 +374,18 @@ export function resolveMonarchFateRoll(
         f.controllerPlayerId === faction.controllerPlayerId &&
         f.personalityCardId === PERSONALITY_IDS.COWARDLY
       ) {
-        nextFactions[f.id] = { ...f, status: 'neutral', controllerPlayerId: null };
+        const gracePlayers = grantDeactivationGraceIfOccupied(
+          { ...nextState, players: nextPlayers, factions: nextFactions },
+          catalog,
+          f.id,
+          faction.controllerPlayerId,
+        );
+        nextFactions[f.id] = {
+          ...f,
+          status: 'neutral',
+          controllerPlayerId: null,
+          deactivationGracePlayerIds: gracePlayers,
+        };
         nextDeactivated = [...nextDeactivated, f.id];
       }
     }
@@ -385,11 +397,18 @@ export function resolveMonarchFateRoll(
       ownerPlayerId: null,
       location: { kind: 'eliminated' },
     };
+    const gracePlayers = grantDeactivationGraceIfOccupied(
+      { ...nextState, players: nextPlayers, factions: nextFactions },
+      catalog,
+      factionId,
+      faction.controllerPlayerId,
+    );
     nextFactions[factionId] = {
       ...faction,
       status: 'confused',
       controllerPlayerId: null,
       confusionUntilRound: nextState.round + confRoll.value,
+      deactivationGracePlayerIds: gracePlayers,
     };
     nextDeactivated = [...nextDeactivated, factionId];
   } else {

@@ -233,6 +233,7 @@ export function explainTerrainStepCost(
   playerId: PlayerId,
   atStartOfMove: boolean,
   leaderAbilities?: readonly string[],
+  leaderHomeFactionId?: FactionId,
 ): StepCostResult & { readonly breakdown?: StepCostBreakdown } {
   const fromCoord: HexCoord = { col: from.col, row: from.row };
   const toCoord: HexCoord = { col: to.col, row: to.row };
@@ -304,11 +305,19 @@ export function explainTerrainStepCost(
     majorRiverPenalty = 2;
   }
 
-  // Home kingdom terrain bonus (Rule 6.3): monarchs & regulars have both forest_walking & mountaineer in home country
-  const inHomeCountry =
+  // Home kingdom terrain bonus (Rule 6.3 & 26.3.2): monarchs, regulars, and leader-escorted units
+  // gain forest_walking & mountaineer in the monarch's home country.
+  const ownHomeCountry =
     !counter.isMercenary &&
     counter.factionId !== 'mercenary' &&
     to.kingdom === (counter.factionId as FactionId);
+  const inheritedLeaderHomeCountry =
+    leaderHomeFactionId !== undefined && to.kingdom === leaderHomeFactionId;
+  const inHomeCountry = ownHomeCountry || inheritedLeaderHomeCountry;
+  const homeCountryNote =
+    inheritedLeaderHomeCountry && !ownHomeCountry
+      ? 'Leader home country (Rule 26.3.2)'
+      : 'Home country (Rule 6.3)';
 
   const abilities = new Set<string>(leaderAbilities ?? counter.abilities);
   const hasForestWalk = inHomeCountry || abilities.has('forest_walking');
@@ -326,7 +335,7 @@ export function explainTerrainStepCost(
       label: 'Forest',
       cost: c,
       ...(inHomeCountry
-        ? { note: 'Home country (Rule 6.3)' }
+        ? { note: homeCountryNote }
         : abilities.has('forest_walking')
           ? { note: 'Forest Walking' }
           : {}),
@@ -339,7 +348,7 @@ export function explainTerrainStepCost(
       label: 'Hill',
       cost: c,
       ...(inHomeCountry
-        ? { note: 'Home country (Rule 6.3)' }
+        ? { note: homeCountryNote }
         : abilities.has('mountaineer')
           ? { note: 'Mountaineer' }
           : {}),
@@ -353,7 +362,13 @@ export function explainTerrainStepCost(
     terms.push({
       label: 'Mountain',
       cost: 3,
-      note: hasMountaineer ? (inHomeCountry ? 'Home country (no stop)' : 'Mountaineer (no stop)') : 'Must stop',
+      note: hasMountaineer
+        ? ownHomeCountry
+          ? 'Home country (no stop)'
+          : inheritedLeaderHomeCountry
+            ? 'Leader home country (no stop)'
+            : 'Mountaineer (no stop)'
+        : 'Must stop',
     });
   }
   if (hasTerrain(to, 'mountain_pass')) {
@@ -413,6 +428,7 @@ export function computeTerrainStepCost(
   playerId: PlayerId,
   atStartOfMove: boolean,
   leaderAbilities?: readonly string[],
+  leaderHomeFactionId?: FactionId,
 ): StepCostResult {
   const res = explainTerrainStepCost(
     catalog,
@@ -423,6 +439,7 @@ export function computeTerrainStepCost(
     playerId,
     atStartOfMove,
     leaderAbilities,
+    leaderHomeFactionId,
   );
   return {
     passable: res.passable,

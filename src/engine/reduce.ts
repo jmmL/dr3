@@ -82,7 +82,7 @@ function applyActionCore(
         action.targetHex,
       );
     case 'closeAttackDeclarations':
-      return closeAttackDeclarations(state, action.playerId);
+      return closeAttackDeclarations(state, catalog, action.playerId);
     case 'resolveBattle':
       return resolveBattle(state, catalog, action.playerId, action.attackId);
     case 'resolveRetreatChoice':
@@ -98,9 +98,9 @@ function applyActionCore(
     case 'resolveAdvanceChoice':
       return resolveAdvanceChoice(state, catalog, action.playerId, action.counterIds);
     case 'advanceStage':
-      return advanceStage(state, action.playerId);
+      return advanceStage(state, catalog, action.playerId);
     case 'endPlayerTurn':
-      return endPlayerTurn(state, action.playerId);
+      return endPlayerTurn(state, catalog, action.playerId);
   }
 }
 

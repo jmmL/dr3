@@ -6,10 +6,16 @@ import type {
   GameOverSummary,
   GameState,
   PlayerId,
+  ReferenceCatalog,
   TurnStage,
 } from '@/engine/types';
 import { MAX_ROUNDS, TURN_STAGES, createFreshTurnStepState, fail, ok } from '@/engine/types';
 import { shuffle } from '@/engine/rng';
+import {
+  deployIncompetentReserveRegulars,
+  evaluateExpiredDeactivationGracePeriods,
+  placeReturningAmbassador,
+} from './diplomacy';
 
 export function getActivePlayerId(state: GameState): PlayerId | null {
   if (state.phase === 'gameover') {
@@ -77,6 +83,7 @@ function resetPlayerCountersForTurn(
         hasAttacked: false,
         hasRetreated: false,
         usedLeaderBonus: false,
+        leaderAssistMonarchId: null,
         transportedThisTurn: false,
         madeSiegeAttackThisTurn: false,
       };
@@ -211,7 +218,84 @@ function recoverConfusedKingdoms(state: GameState, nextRound: number): GameState
   };
 }
 
-export function advanceStage(state: GameState, playerId: PlayerId): DomainResult<GameState> {
+function reconcileAmbassadorAtTurnStart(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  nextPlayerId: PlayerId,
+): GameState {
+  const player = state.players[nextPlayerId];
+  if (!player || player.eliminated) return state;
+  const home = state.factions[player.homeFactionId];
+  if (!home) return state;
+
+  let next = state;
+  const amb = Object.values(next.counters).find(
+    (c) => c.type === 'ambassador' && c.factionId === player.homeFactionId,
+  );
+  const recoveryReady =
+    home.ambassadorRecoveryRound !== null && next.round >= home.ambassadorRecoveryRound;
+
+  if (recoveryReady) {
+    next = {
+      ...next,
+      factions: {
+        ...next.factions,
+        [player.homeFactionId]: {
+          ...home,
+          ambassadorRecoveryRound: null,
+        },
+      },
+    };
+  }
+
+  if (!amb) return next;
+
+  const isScheduledReady =
+    amb.location.kind === 'scheduledReturn' && next.round >= amb.location.returnRound;
+  const isHeldOffMap = amb.location.kind === 'reserve' && amb.ownerPlayerId === nextPlayerId;
+
+  if (isScheduledReady || recoveryReady || isHeldOffMap) {
+    const ret = placeReturningAmbassador(next, catalog, nextPlayerId);
+    next = ret.state;
+    const placedAmb = next.counters[amb.id];
+    if (isScheduledReady || (isHeldOffMap && placedAmb?.location.kind === 'hex')) {
+      next = {
+        ...next,
+        log: [
+          ...next.log,
+          {
+            id: next.nextLogId,
+            round: next.round,
+            playerId: nextPlayerId,
+            stage: 'rollEvents',
+            message: `${player.name}'s ambassador returned to active service${ret.note ? ` (${ret.note})` : ''}.`,
+            ruleRef: '12.1.5',
+          },
+        ],
+        nextLogId: next.nextLogId + 1,
+      };
+    }
+  }
+
+  return next;
+}
+
+function applyTurnStartHooks(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  nextPlayerId: PlayerId,
+): GameState {
+  let next = applyTrollRegeneration(state, nextPlayerId);
+  next = deployIncompetentReserveRegulars(next, catalog, nextPlayerId);
+  next = reconcileAmbassadorAtTurnStart(next, catalog, nextPlayerId);
+  return next;
+}
+
+export function advanceStage(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+): DomainResult<GameState> {
   if (state.phase !== 'playing') {
     return fail(`Cannot advance stage while game phase is "${state.phase}".`, '7.2');
   }
@@ -239,29 +323,38 @@ export function advanceStage(state: GameState, playerId: PlayerId): DomainResult
     throw new Error(`Invalid stage: ${state.stage}`);
   }
   if (currentIdx === TURN_STAGES.length - 1) {
-    return endPlayerTurn(state, playerId);
+    return endPlayerTurn(state, catalog, playerId);
+  }
+
+  let baseState = state;
+  if (state.stage === 'movement') {
+    baseState = evaluateExpiredDeactivationGracePeriods(baseState, catalog, playerId);
   }
 
   const nextStage: TurnStage = TURN_STAGES[currentIdx + 1]!;
   const logEntry = {
-    id: state.nextLogId,
-    round: state.round,
+    id: baseState.nextLogId,
+    round: baseState.round,
     playerId,
     stage: nextStage,
-    message: `${state.players[playerId]!.name} advanced to ${nextStage}.`,
+    message: `${baseState.players[playerId]!.name} advanced to ${nextStage}.`,
     ruleRef: '7.2',
   };
 
   return ok({
-    ...state,
-    revision: state.revision + 1,
+    ...baseState,
+    revision: baseState.revision + 1,
     stage: nextStage,
-    log: [...state.log, logEntry],
-    nextLogId: state.nextLogId + 1,
+    log: [...baseState.log, logEntry],
+    nextLogId: baseState.nextLogId + 1,
   });
 }
 
-export function endPlayerTurn(state: GameState, playerId: PlayerId): DomainResult<GameState> {
+export function endPlayerTurn(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+): DomainResult<GameState> {
   if (state.phase !== 'playing') {
     return fail(`Cannot end turn while game phase is "${state.phase}".`, '7.2');
   }
@@ -319,7 +412,7 @@ export function endPlayerTurn(state: GameState, playerId: PlayerId): DomainResul
       nextLogId: cleaned.nextLogId + 1,
     };
 
-    return ok(applyTrollRegeneration(nextState, nextPlayerId));
+    return ok(applyTurnStartHooks(nextState, catalog, nextPlayerId));
   }
 
   // All eligible players completed this round (Rule 7.3)
@@ -377,5 +470,5 @@ export function endPlayerTurn(state: GameState, playerId: PlayerId): DomainResul
     nextLogId: recovered.nextLogId + 1,
   };
 
-  return ok(applyTrollRegeneration(nextRoundState, firstPlayerId));
+  return ok(applyTurnStartHooks(nextRoundState, catalog, firstPlayerId));
 }
