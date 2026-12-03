@@ -1,6 +1,6 @@
 # DR3 — Implementation & Polish Backlog
 
-Living backlog for the `codex/v2-clean-rebuild` pure-TypeScript implementation of **Divine Right (3rd Edition — Basic Game)**, grounded in `docs/refs/DR3_Rulebook.pdf`.
+Living backlog for the pure-TypeScript implementation of **Divine Right (3rd Edition — Basic Game)**, grounded in `docs/refs/DR3_Rulebook.pdf`.
 
 ---
 
@@ -28,7 +28,7 @@ Living backlog for the `codex/v2-clean-rebuild` pure-TypeScript implementation o
 ## Epic 2 — Rules Confidence & Verification Tooling
 
 - [x] **Visual Map Edge & Terrain Audit Overlay (Dev Mode)**
-  - Toggleable overlay on `HexBoard` drawing red bars on every blocked all-sea/all-lake hexside, blue bars on every major-river crossing, and terrain/kingdom labels directly over `minaria-map-hires.jpg`.
+  - Toggleable overlay on `HexBoard` drawing red bars on every blocked all-sea/all-lake hexside, blue bars on every major-river crossing, and terrain/kingdom labels directly over `dr3hires.jpg`.
   - Visually audit every bay, peninsula, island, lake, and river mouth across all 1,070 hexes against the printed map.
 - [x] **Glass-Box Rules Math in UI**
   - Show explicit modifier breakdowns before and after actions:
