@@ -34,6 +34,7 @@ export function getPlayerView(state: GameState, viewerPlayerId: PlayerId): Playe
   return {
     viewerPlayerId,
     revision: state.revision,
+    ...(state.options ? { options: state.options } : {}),
     phase: state.phase,
     round: state.round,
     roundOrder: state.roundOrder,

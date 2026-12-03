@@ -3,7 +3,7 @@
 ## Current Baseline
 
 - Pure TypeScript Basic Game engine (`src/engine/`), React 18 + Vite tabletop UI (`src/ui/`), strategic CPU driver (`src/ai/cpu-driver.ts`), and versioned localStorage/JSON persistence (`src/persistence/save-load.ts`).
-- Epics 1–3 (map viewport/tabletop UX, dev audit overlays, rulebook coverage matrix, global & transition invariants, 250-game seeded soak/fuzz suite, combat completeness & retreat edge cases, multi-hop leader movement & mercenary home-country inheritance, and diplomacy edge cases) are complete; see `docs/backlog.md` for remaining Epic 4–6 items and `docs/rulebook-coverage-matrix.md` for section-by-section rule status.
+- Epics 1–4 (map viewport/tabletop UX, dev audit overlays, rulebook coverage matrix, global & transition invariants, 250-game seeded soak/fuzz suite, combat/retreat/diplomacy edge cases, sea transport UI/CPU, lone leader passage, Isle of Fright castaways, full siege interactions, Forced Peace & prisoner lifecycle, storm shelter & depleted mercenary stealing, and optional player re-entry) are complete; see `docs/backlog.md` for remaining Epic 5–6 items and `docs/rulebook-coverage-matrix.md` for section-by-section rule status.
 
 ## Source of Truth
 
@@ -24,6 +24,9 @@
 - **Soak & multi-player invariants:** 250-game seeded CPU soak tests (`npm run test:soak`) paired with multi-player stacking and transition invariants catch rare collisions (such as a `Treacherous` kingdom switching sides while stacked with a former ally's mercenaries). Always relocate conflicting units and reconcile active sieges after ownership transitions.
 - **Audited hexside boundaries:** Pure-neighbor geometry misses coastal bays and river mouths where two opposite-shore hexes share two `seashore` neighbors across water (e.g., Hothior `(10,20)` vs. Shucassam `(11,20)`). Enforce the audited edge tables in `src/engine/map/audited-edges.ts` uniformly across movement, combat, retreat, advance, siege, and relocation, backed by graph-connectivity tests and `validateActionTransition`.
 - **Intact enemy castles during combat advance:** After defenders retreat inside their own castle (`Rule 17.4.4`), `finalizeBattleAndCheckAdvance` must still exclude intact non-friendly castles (including port castles targeted by fleets) from `combat_advance_choice` so advancing fleets cannot violate multi-player hex ownership invariants.
+- **Prisoner preservation on faction deactivation:** `withdrawDeactivatedFactions` (`src/engine/rules/turns.ts`) must not return a monarch held inside an enemy `prison` to `reserve` when the monarch's own faction deactivates; only free them on Forced Peace, prison castle capture/loss, or captor elimination (`Rule 28.3.5`).
+- **`PlayerView` structural compatibility:** Shared glass-box math helpers (`computeSiegeMath`, `computeCombatMath`, `listFriendlyMercenaryPlacementHexes`, `listEligibleMercenaryReserves`) should pick `{ readonly players: Readonly<Record<PlayerId, Pick<PlayerState, 'homeFactionId'>>> }` instead of full `PlayerState` so both `GameState` and `PlayerView` are assignable without casts.
+- **CPU pathfinding guard:** Check co-location conditions (such as an unmoved co-located army ready to embark in `chooseSeaTransportAction`) before calling `findReachableHexes` for fleets to keep 250-game CPU soak runs fast.
 - **Local reference PDFs:** Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted and ignored (`docs/refs/*.pdf`) unless explicitly authorized.
 - **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 

@@ -74,7 +74,7 @@ export function fail<T = never>(reason: string, ruleRef?: string): DomainResult<
 export interface VpAwardRecord {
   readonly playerId: PlayerId;
   readonly amount: number;
-  readonly cause: 'castle_plunder' | 'monarch_kill' | 'monarch_capture';
+  readonly cause: 'castle_plunder' | 'monarch_kill' | 'monarch_capture' | 'reentry_reset';
   readonly targetId: string;
 }
 

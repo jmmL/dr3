@@ -26,6 +26,7 @@ import {
   listAllZornNithmereHexes,
   listLegalZornPlacementHexes,
 } from './deployment';
+import { reconcileActiveSieges } from './siege';
 
 function hasDeploymentConflictAtHex(
   counters: Readonly<Record<CounterId, Counter>>,
@@ -60,7 +61,7 @@ function hasDeploymentConflictAtHex(
  * Checks whether a hex currently holds any combat units belonging to an enemy of `playerId`.
  */
 export function hasEnemyCombatUnitAtHex(
-  state: GameState,
+  state: Pick<GameState, 'counters'>,
   playerId: PlayerId,
   coord: HexCoord,
 ): boolean {
@@ -903,6 +904,13 @@ export function attemptDiplomacy(
   if (targetFaction.status === 'confused') {
     return fail('No ambassador may work in a kingdom currently in confusion.', '28.1.3.5');
   }
+  if (
+    targetFaction.forcedPeaceUntilRound !== undefined &&
+    targetFaction.forcedPeaceUntilRound !== null &&
+    state.round < targetFaction.forcedPeaceUntilRound
+  ) {
+    return fail('No ambassador may work in a kingdom under Forced Peace.', '17.13.9.2');
+  }
   if (isBanishedFromFaction(state, playerId, targetFactionId)) {
     return fail('Your ambassador is currently banished from that kingdom.', '12.5.4');
   }
@@ -1255,6 +1263,7 @@ export function attemptDiplomacy(
         }
 
         const nextCastles = { ...nextState.castles };
+        const changedCastleIds = new Set<string>();
         for (const castle of Object.values(nextCastles)) {
           if (castle.originalFactionId === targetFactionId && !castle.plundered) {
             const occupiedByOther = Object.values(switchedCounters).some(
@@ -1268,6 +1277,7 @@ export function attemptDiplomacy(
             );
             if (!occupiedByOther) {
               nextCastles[castle.id] = { ...castle, controlledByPlayerId: playerId };
+              changedCastleIds.add(castle.id);
             }
           }
         }
@@ -1286,6 +1296,18 @@ export function attemptDiplomacy(
             },
           },
         };
+
+        // Rule 28.3.5.2: Prisoners held inside transferred castles by the former controller are released
+        for (const c of Object.values(nextState.counters)) {
+          if (
+            c.location.kind === 'prison' &&
+            changedCastleIds.has(c.location.castleId) &&
+            c.location.captorPlayerId !== playerId
+          ) {
+            const rel = releasePrisonerMonarch(nextState, catalog, c.id, `${targetDef.name} switched sides`);
+            nextState = rel.state;
+          }
+        }
         const ret = placeReturningAmbassador(nextState, catalog, playerId);
         return ok({
           ...ret.state,
@@ -1393,5 +1415,494 @@ export function attemptDiplomacy(
       },
     ],
     nextLogId: state.nextLogId + 1,
+  });
+}
+
+/**
+ * Releases a captured monarch back to their active kingdom or reserve (Rule 28.3.5).
+ */
+export function releasePrisonerMonarch(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  monarchId: CounterId,
+  reason: string,
+): { readonly state: GameState; readonly note: string } {
+  void catalog;
+  const monarch = state.counters[monarchId];
+  if (!monarch || monarch.type !== 'monarch' || monarch.factionId === 'mercenary') {
+    return { state, note: '' };
+  }
+
+  const faction = state.factions[monarch.factionId];
+  if (!faction || (faction.status !== 'allied' && faction.status !== 'player') || !faction.controllerPlayerId) {
+    return {
+      state: {
+        ...state,
+        counters: {
+          ...state.counters,
+          [monarchId]: {
+            ...monarch,
+            ownerPlayerId: null,
+            location: { kind: 'reserve' },
+          },
+        },
+      },
+      note: `${monarch.name} released to reserve (${reason}).`,
+    };
+  }
+
+  const ownerId = faction.controllerPlayerId;
+  const castles = Object.values(state.castles);
+  const royalHome = castles.find(
+    (c) =>
+      c.originalFactionId === faction.id &&
+      c.isRoyal &&
+      c.controlledByPlayerId === ownerId &&
+      !c.plundered &&
+      !hasDeploymentConflictAtHex(state.counters, ownerId, faction.id, { col: c.col, row: c.row }),
+  );
+  const anyFriendlyCastle =
+    royalHome ??
+    castles.find(
+      (c) =>
+        c.controlledByPlayerId === ownerId &&
+        !c.plundered &&
+        !hasDeploymentConflictAtHex(state.counters, ownerId, faction.id, { col: c.col, row: c.row }),
+    );
+
+  if (anyFriendlyCastle) {
+    return {
+      state: {
+        ...state,
+        counters: {
+          ...state.counters,
+          [monarchId]: {
+            ...monarch,
+            ownerPlayerId: ownerId,
+            location: {
+              kind: 'hex',
+              col: anyFriendlyCastle.col,
+              row: anyFriendlyCastle.row,
+              insideCastle: true,
+            },
+          },
+        },
+      },
+      note: `${monarch.name} released to ${anyFriendlyCastle.name} (${reason}).`,
+    };
+  }
+
+  const friendlyUnit = Object.values(state.counters).find(
+    (c) =>
+      c.factionId === faction.id &&
+      c.id !== monarchId &&
+      c.location.kind === 'hex' &&
+      !hasDeploymentConflictAtHex(state.counters, ownerId, faction.id, {
+        col: c.location.col,
+        row: c.location.row,
+      }),
+  );
+
+  if (friendlyUnit && friendlyUnit.location.kind === 'hex') {
+    return {
+      state: {
+        ...state,
+        counters: {
+          ...state.counters,
+          [monarchId]: {
+            ...monarch,
+            ownerPlayerId: ownerId,
+            location: {
+              kind: 'hex',
+              col: friendlyUnit.location.col,
+              row: friendlyUnit.location.row,
+              insideCastle: false,
+            },
+          },
+        },
+      },
+      note: `${monarch.name} released to friendly field force (${reason}).`,
+    };
+  }
+
+  return {
+    state: {
+      ...state,
+      counters: {
+        ...state.counters,
+        [monarchId]: {
+          ...monarch,
+          ownerPlayerId: ownerId,
+          location: { kind: 'reserve' },
+        },
+      },
+    },
+    note: `${monarch.name} released to reserve (${reason}).`,
+  };
+}
+
+function performPrisonerExecution(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  monarchId: CounterId,
+  ruleRef: string,
+): GameState {
+  const monarch = state.counters[monarchId]!;
+  const factionId = monarch.factionId;
+  const faction = factionId !== 'mercenary' ? state.factions[factionId] : undefined;
+  let rng = state.rng;
+
+  const nextCounters: Record<CounterId, Counter> = {
+    ...state.counters,
+    [monarchId]: {
+      ...monarch,
+      ownerPlayerId: null,
+      location: { kind: 'eliminated' },
+    },
+  };
+
+  const nextFactions: Record<FactionId, FactionState> = { ...state.factions };
+  let nextDeactivated = [...state.turnState.deactivatedFactionIds];
+
+  if (monarch.factionId !== 'mercenary' && faction && faction.status === 'allied') {
+    const fId = monarch.factionId;
+    const confRoll = rollDie(rng, 6);
+    rng = confRoll.rng;
+    const gracePlayers = grantDeactivationGraceIfOccupied(
+      { ...state, counters: nextCounters, factions: nextFactions },
+      catalog,
+      fId,
+      faction.controllerPlayerId,
+    );
+    nextFactions[fId] = {
+      ...faction,
+      status: 'confused',
+      controllerPlayerId: null,
+      confusionUntilRound: state.round + confRoll.value,
+      deactivationGracePlayerIds: gracePlayers,
+    };
+    if (!nextDeactivated.includes(fId)) {
+      nextDeactivated = [...nextDeactivated, fId];
+    }
+  }
+
+  // Rule 28.4.4: Permanent -1 modifier on player's future diplomacy across all non-player kingdoms
+  for (const f of Object.values(nextFactions)) {
+    if (f.status !== 'player') {
+      nextFactions[f.id] = {
+        ...f,
+        diplomaticPenalties: {
+          ...f.diplomaticPenalties,
+          [playerId]: (f.diplomaticPenalties[playerId] ?? 0) + 1,
+        },
+      };
+    }
+  }
+
+  const player = state.players[playerId]!;
+  return {
+    ...state,
+    revision: state.revision + 1,
+    rng,
+    counters: nextCounters,
+    factions: nextFactions,
+    turnState: {
+      ...state.turnState,
+      deactivatedFactionIds: nextDeactivated,
+    },
+    log: [
+      ...state.log,
+      {
+        id: state.nextLogId,
+        round: state.round,
+        playerId,
+        stage: state.stage,
+        message: `${player.name} executed captive ${monarch.name} (0 extra VP; permanent -1 diplomacy penalty across non-player kingdoms).`,
+        ruleRef,
+      },
+    ],
+    nextLogId: state.nextLogId + 1,
+  };
+}
+
+/**
+ * Resolves a pending prisoner_capture_choice when captor has no unbesieged prison castle (Rule 28.3.2).
+ */
+export function resolvePrisonerCaptureChoice(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  execute: boolean,
+): DomainResult<GameState> {
+  if (state.phase !== 'playing') {
+    return fail('Prisoner capture decisions only occur during play.', '28.3.2');
+  }
+  const decision = state.pendingDecisions[0];
+  if (!decision || decision.kind !== 'prisoner_capture_choice' || decision.playerId !== playerId) {
+    return fail('No prisoner capture decision is pending for you.', '28.3.2');
+  }
+
+  const nextPending = state.pendingDecisions.slice(1);
+  const baseState: GameState = { ...state, pendingDecisions: nextPending };
+
+  if (execute) {
+    return ok(performPrisonerExecution(baseState, catalog, playerId, decision.monarchId, '28.3.2'));
+  }
+
+  const rel = releasePrisonerMonarch(baseState, catalog, decision.monarchId, 'freed by captor');
+  const player = state.players[playerId]!;
+  return ok({
+    ...rel.state,
+    revision: rel.state.revision + 1,
+    log: [
+      ...rel.state.log,
+      {
+        id: rel.state.nextLogId,
+        round: rel.state.round,
+        playerId,
+        stage: rel.state.stage,
+        message: `${player.name} chose to free captive monarch. ${rel.note}`,
+        ruleRef: '28.3.2',
+      },
+    ],
+    nextLogId: rel.state.nextLogId + 1,
+  });
+}
+
+/**
+ * Step C: Execute a prisoner monarch currently held by `playerId` (Rule 28.4).
+ */
+export function executePrisoner(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  monarchId: CounterId,
+): DomainResult<GameState> {
+  if (state.phase !== 'playing' || state.stage !== 'diplomacy') {
+    return fail('Prisoner execution may only be performed during Step C (Diplomacy).', '28.4');
+  }
+  if (state.pendingDecisions.length > 0) {
+    return fail('Resolve the pending decision first.', '28.4');
+  }
+  if (getActivePlayerId(state) !== playerId) {
+    return fail('Only the active player may execute a prisoner.', '28.4');
+  }
+
+  const monarch = state.counters[monarchId];
+  if (!monarch || monarch.type !== 'monarch' || monarch.location.kind !== 'prison') {
+    return fail('Target is not a held prisoner monarch.', '28.4');
+  }
+  if (monarch.location.captorPlayerId !== playerId) {
+    return fail('You are not the captor of that prisoner.', '28.4');
+  }
+
+  return ok(performPrisonerExecution(state, catalog, playerId, monarchId, '28.4'));
+}
+
+export interface ForcedPeaceTargetInfo {
+  readonly factionId: FactionId;
+  readonly targetRoll: 5 | 6;
+  readonly viaPrisoner: boolean;
+  readonly viaRoyalCastle: boolean;
+}
+
+/**
+ * Lists non-player allied kingdoms eligible for a Forced Peace roll by `playerId` this turn (Rules 17.13, 28.5).
+ */
+export function listEligibleForcedPeaceTargets(
+  state: Pick<GameState, 'factions' | 'counters' | 'castles' | 'activeSieges' | 'turnState' | 'round'>,
+  playerId: PlayerId,
+): readonly ForcedPeaceTargetInfo[] {
+  const results: ForcedPeaceTargetInfo[] = [];
+
+  for (const faction of Object.values(state.factions)) {
+    if (
+      faction.status !== 'allied' ||
+      !faction.controllerPlayerId ||
+      faction.controllerPlayerId === playerId
+    ) {
+      continue;
+    }
+    if ((state.turnState.forcedPeaceRolledFactionIds ?? []).includes(faction.id)) {
+      continue;
+    }
+
+    const prisoner = Object.values(state.counters).find(
+      (c) =>
+        c.type === 'monarch' &&
+        c.factionId === faction.id &&
+        c.location.kind === 'prison' &&
+        c.location.captorPlayerId === playerId,
+    );
+    const occupiedRoyal = Object.values(state.castles).find(
+      (c) =>
+        c.originalFactionId === faction.id &&
+        c.isRoyal &&
+        c.plundered &&
+        c.controlledByPlayerId === playerId,
+    );
+
+    if (!prisoner && !occupiedRoyal) continue;
+
+    const prisonerTarget: 5 | 6 | null =
+      prisoner && prisoner.location.kind === 'prison'
+        ? state.activeSieges[prisoner.location.castleId]
+          ? 6
+          : 5
+        : null;
+    const royalContested = Boolean(
+      occupiedRoyal &&
+        occupiedRoyal.occupiedRoyalContestedRound !== undefined &&
+        occupiedRoyal.occupiedRoyalContestedRound !== null &&
+        occupiedRoyal.occupiedRoyalContestedRound >= state.round - 1,
+    );
+    const royalTarget: 5 | 6 | null = occupiedRoyal ? (royalContested ? 6 : 5) : null;
+    const targetRoll: 5 | 6 = prisonerTarget === 5 || royalTarget === 5 ? 5 : 6;
+
+    results.push({
+      factionId: faction.id,
+      targetRoll,
+      viaPrisoner: Boolean(prisoner),
+      viaRoyalCastle: Boolean(occupiedRoyal),
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Step C: Attempt Forced Peace on an eligible enemy non-player kingdom (Rules 17.13, 28.5).
+ */
+export function attemptForcedPeace(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  playerId: PlayerId,
+  targetFactionId: FactionId,
+): DomainResult<GameState> {
+  if (state.phase !== 'playing' || state.stage !== 'diplomacy') {
+    return fail('Forced Peace may only be attempted during Step C (Diplomacy).', '17.13');
+  }
+  if (state.pendingDecisions.length > 0) {
+    return fail('Resolve the pending decision first.', '17.13');
+  }
+  if (getActivePlayerId(state) !== playerId) {
+    return fail('Only the active player may attempt Forced Peace.', '17.13');
+  }
+
+  const info = listEligibleForcedPeaceTargets(state, playerId).find(
+    (t) => t.factionId === targetFactionId,
+  );
+  if (!info) {
+    return fail('Target kingdom is not currently eligible for Forced Peace.', '17.13');
+  }
+
+  const faction = state.factions[targetFactionId]!;
+  const factionDef = catalog.factions.get(targetFactionId)!;
+  const player = state.players[playerId]!;
+
+  const roll = rollDie(state.rng, 6);
+  let rng = roll.rng;
+  const rolledTargets = [...(state.turnState.forcedPeaceRolledFactionIds ?? []), targetFactionId];
+
+  if (roll.value < info.targetRoll) {
+    return ok({
+      ...state,
+      revision: state.revision + 1,
+      rng,
+      turnState: {
+        ...state.turnState,
+        forcedPeaceRolledFactionIds: rolledTargets,
+      },
+      log: [
+        ...state.log,
+        {
+          id: state.nextLogId,
+          round: state.round,
+          playerId,
+          stage: 'diplomacy',
+          message: `${player.name} failed Forced Peace against ${factionDef.name} (rolled ${roll.value}, needed ${info.targetRoll}+).`,
+          ruleRef: info.viaPrisoner ? '28.5' : '17.13',
+        },
+      ],
+      nextLogId: state.nextLogId + 1,
+    });
+  }
+
+  // Succeeded: roll 1d6 duration, deactivate kingdom immediately, withdraw forces & release monarch (Rules 17.13.9, 28.5.4)
+  const durRoll = rollDie(rng, 6);
+  rng = durRoll.rng;
+  const untilRound = state.round + durRoll.value;
+
+  const nextCounters = { ...state.counters };
+  for (const c of Object.values(nextCounters)) {
+    if (c.factionId === targetFactionId && c.location.kind !== 'eliminated') {
+      nextCounters[c.id] = {
+        ...c,
+        ownerPlayerId: null,
+        location: { kind: 'reserve' },
+        cannotActUntilRound: null,
+        sortiedThisTurn: false,
+      };
+    }
+  }
+
+  const releasedCastleIds = new Set<string>();
+  const nextCastles = { ...state.castles };
+  for (const castle of Object.values(nextCastles)) {
+    if (castle.originalFactionId === targetFactionId && !castle.plundered) {
+      nextCastles[castle.id] = { ...castle, controlledByPlayerId: null };
+      releasedCastleIds.add(castle.id);
+    }
+  }
+
+  let nextState: GameState = {
+    ...state,
+    revision: state.revision + 1,
+    rng,
+    counters: nextCounters,
+    castles: nextCastles,
+    factions: {
+      ...state.factions,
+      [targetFactionId]: {
+        ...faction,
+        status: 'neutral',
+        controllerPlayerId: null,
+        confusionUntilRound: null,
+        forcedPeaceUntilRound: untilRound,
+        personalityRevealed: false,
+        deactivationGracePlayerIds: [],
+      },
+    },
+    turnState: {
+      ...state.turnState,
+      forcedPeaceRolledFactionIds: rolledTargets,
+      deactivatedFactionIds: state.turnState.deactivatedFactionIds.filter((id) => id !== targetFactionId),
+    },
+  };
+
+  for (const c of Object.values(nextState.counters)) {
+    if (c.location.kind === 'prison' && releasedCastleIds.has(c.location.castleId)) {
+      const rel = releasePrisonerMonarch(nextState, catalog, c.id, `${factionDef.name} entered Forced Peace`);
+      nextState = rel.state;
+    }
+  }
+
+  nextState = reconcileActiveSieges(nextState, catalog);
+
+  return ok({
+    ...nextState,
+    log: [
+      ...nextState.log,
+      {
+        id: nextState.nextLogId,
+        round: nextState.round,
+        playerId,
+        stage: 'diplomacy',
+        message: `${player.name} forced peace on ${factionDef.name} (rolled ${roll.value} vs ${info.targetRoll}+; duration ${durRoll.value} turns, through Round ${untilRound - 1}).`,
+        ruleRef: info.viaPrisoner ? '28.5' : '17.13',
+      },
+    ],
+    nextLogId: nextState.nextLogId + 1,
   });
 }

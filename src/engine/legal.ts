@@ -12,7 +12,11 @@ import {
   listEligibleRegularReplacements,
   listFriendlyMercenaryPlacementHexes,
 } from './rules/events';
-import { isAmbassadorAvailable, isBanishedFromFaction } from './rules/diplomacy';
+import {
+  isAmbassadorAvailable,
+  isBanishedFromFaction,
+  listEligibleForcedPeaceTargets,
+} from './rules/diplomacy';
 import { evaluateSiegeRequirements } from './rules/siege';
 import { findUnassignedMandatoryAttackers } from './rules/combat';
 
@@ -122,18 +126,41 @@ export function getLegalActions(
         ];
       }
 
-      case 'combat_advance_choice':
-        return [
+      case 'combat_advance_choice': {
+        const actions: GameAction[] = [
           {
             type: 'resolveAdvanceChoice',
             playerId,
             counterIds: [...pending.eligibleCounterIds],
           },
-          {
+        ];
+        if (pending.reliefCastleId) {
+          actions.push({
             type: 'resolveAdvanceChoice',
             playerId,
-            counterIds: [],
-          },
+            counterIds: [...pending.eligibleCounterIds],
+            enterReliefCastle: true,
+            reliefInsideCastle: true,
+          });
+        }
+        actions.push({
+          type: 'resolveAdvanceChoice',
+          playerId,
+          counterIds: [],
+        });
+        return actions;
+      }
+
+      case 'prisoner_capture_choice':
+        return [
+          { type: 'resolvePrisonerCaptureChoice', playerId, execute: false },
+          { type: 'resolvePrisonerCaptureChoice', playerId, execute: true },
+        ];
+
+      case 'player_reentry_vote':
+        return [
+          { type: 'resolvePlayerReentryVote', playerId, approve: true },
+          { type: 'resolvePlayerReentryVote', playerId, approve: false },
         ];
     }
   }
@@ -154,15 +181,42 @@ export function getLegalActions(
         : [{ type: 'drawDiplomacyCard', playerId }];
 
     case 'diplomacy': {
-      if (state.turnState.diplomacyDone) {
-        return [{ type: 'advanceStage', playerId }];
+      const actions: GameAction[] = [];
+
+      // Rules 17.13 & 28.5: Forced Peace (no ambassador required)
+      for (const fp of listEligibleForcedPeaceTargets(state, playerId)) {
+        actions.push({ type: 'attemptForcedPeace', playerId, targetFactionId: fp.factionId });
       }
-      const actions: GameAction[] = [{ type: 'skipDiplomacy', playerId }];
+
+      // Rule 28.4: Execute held prisoner monarch (no ambassador required)
+      for (const c of Object.values(state.counters)) {
+        if (
+          c.type === 'monarch' &&
+          c.location.kind === 'prison' &&
+          c.location.captorPlayerId === playerId
+        ) {
+          actions.push({ type: 'executePrisoner', playerId, monarchId: c.id });
+        }
+      }
+
+      if (state.turnState.diplomacyDone) {
+        actions.push({ type: 'advanceStage', playerId });
+        return actions;
+      }
+
+      actions.push({ type: 'skipDiplomacy', playerId });
       if (isAmbassadorAvailable(state, playerId)) {
         const hand = state.players[playerId]!.hand;
         for (const fid of catalog.factionOrder) {
           const f = state.factions[fid as FactionId]!;
           if (f.status === 'player' || f.status === 'confused') continue;
+          if (
+            f.forcedPeaceUntilRound !== undefined &&
+            f.forcedPeaceUntilRound !== null &&
+            state.round < f.forcedPeaceUntilRound
+          ) {
+            continue;
+          }
           if (isBanishedFromFaction(state, playerId, f.id)) continue;
 
           if (f.status === 'neutral') {
@@ -201,6 +255,30 @@ export function getLegalActions(
           !state.turnState.resolvedSiegeCastleIds.includes(siege.castleId)
         ) {
           actions.push({ type: 'resolveSiege', playerId, castleId: siege.castleId });
+        } else if (
+          siege.besiegerPlayerId !== playerId &&
+          !(state.turnState.sortiedCastleIds ?? []).includes(siege.castleId)
+        ) {
+          const castle = state.castles[siege.castleId];
+          if (castle && !castle.plundered && castle.controlledByPlayerId === playerId) {
+            const hasGarrison = Object.values(state.counters).some(
+              (c) =>
+                c.ownerPlayerId === playerId &&
+                c.location.kind === 'hex' &&
+                c.location.col === castle.col &&
+                c.location.row === castle.row &&
+                c.location.insideCastle &&
+                (c.type === 'army' || c.type === 'fleet') &&
+                !c.hasAttacked &&
+                (c.cannotActUntilRound === null || state.round >= c.cannotActUntilRound) &&
+                (c.factionId === 'mercenary' ||
+                  (state.turnState.badOmensFactionId !== c.factionId &&
+                    state.factions[c.factionId]?.status !== 'confused')),
+            );
+            if (hasGarrison) {
+              actions.push({ type: 'declareSiegeSortie', playerId, castleId: siege.castleId });
+            }
+          }
         }
       }
       actions.push({ type: 'advanceStage', playerId });

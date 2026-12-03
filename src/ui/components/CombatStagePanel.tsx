@@ -63,6 +63,14 @@ const CombatMathBox: React.FC<{
         <span className="num">Def +1</span>
       </div>
     )}
+    {(math.attackerCastawayPenalty < 0 || math.defenderCastawayPenalty < 0) && (
+      <div className="glassbox-row">
+        <span>Castaway Monarch Penalty</span>
+        <span className="num">
+          Att {fmtMod(math.attackerCastawayPenalty)} / Def {fmtMod(math.defenderCastawayPenalty)}
+        </span>
+      </div>
+    )}
     {(math.attackerPersonalityNotes.length > 0 || math.defenderPersonalityNotes.length > 0) && (
       <div className="glassbox-note">
         {[...math.attackerPersonalityNotes, ...math.defenderPersonalityNotes].join(' · ')}
