@@ -4,6 +4,7 @@ import { TurnHud } from '@/ui/components/TurnHud';
 import { Sidebar } from '@/ui/components/Sidebar';
 import { NewGameModal } from '@/ui/components/NewGameModal';
 import { DevScenariosModal } from '@/ui/components/DevScenariosModal';
+import { MoveConfirmCard } from '@/ui/components/MoveConfirmCard';
 import { HUMAN_PLAYER_ID, useGameSession } from '@/ui/useGameSession';
 
 export const App: React.FC = () => {
@@ -57,9 +58,19 @@ export const App: React.FC = () => {
           reachableDestinations={session.reachableDestinations}
           highlightedHexCosts={session.highlightedHexCosts}
           attackableHexKeys={session.attackableHexKeys}
+          previewDestination={session.pendingMove?.destination}
           onSelectHex={session.handleSelectHex}
           onHoverHexKey={setHoveredHexKey}
         />
+        {session.pendingMove && (
+          <MoveConfirmCard
+            catalog={session.catalog}
+            route={session.pendingMove.route}
+            unitCount={session.pendingMove.unitCount}
+            onConfirm={session.confirmMove}
+            onCancel={session.cancelMove}
+          />
+        )}
         {drawerOpen && (
           <Sidebar
             view={session.view}

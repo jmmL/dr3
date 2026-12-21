@@ -242,6 +242,39 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
           </select>
         )}
 
+        <div className="btn-row">
+          <button
+            type="button"
+            className="btn-primary"
+            data-testid="attempt-diplomacy-btn"
+            disabled={!dipTarget}
+            onClick={() =>
+              onDispatch(
+                {
+                  type: 'attemptDiplomacy',
+                  playerId: humanPlayerId,
+                  fn: dipFn,
+                  ...(dipFn === 'duel'
+                    ? { targetPlayerId: dipTarget }
+                    : { targetFactionId: dipTarget as FactionId }),
+                  ...(isCardFn && effectiveCard ? { cardId: effectiveCard as CardId } : {}),
+                },
+                false,
+              )
+            }
+          >
+            Send Ambassador
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            data-testid="skip-diplomacy-btn"
+            onClick={() => onDispatch({ type: 'skipDiplomacy', playerId: humanPlayerId }, true)}
+          >
+            Skip
+          </button>
+        </div>
+
         {odds && (
           <div className="glassbox" data-testid="diplomacy-glassbox">
             <div className="glassbox-title">
@@ -284,39 +317,6 @@ export const DiplomacyPanel: React.FC<DiplomacyPanelProps> = ({
             {odds.banishmentWarning && <div className="glassbox-warn">{odds.banishmentWarning}</div>}
           </div>
         )}
-
-        <div className="btn-row">
-          <button
-            type="button"
-            className="btn-primary"
-            data-testid="attempt-diplomacy-btn"
-            disabled={!dipTarget}
-            onClick={() =>
-              onDispatch(
-                {
-                  type: 'attemptDiplomacy',
-                  playerId: humanPlayerId,
-                  fn: dipFn,
-                  ...(dipFn === 'duel'
-                    ? { targetPlayerId: dipTarget }
-                    : { targetFactionId: dipTarget as FactionId }),
-                  ...(isCardFn && effectiveCard ? { cardId: effectiveCard as CardId } : {}),
-                },
-                false,
-              )
-            }
-          >
-            Send Ambassador
-          </button>
-          <button
-            type="button"
-            className="btn-secondary"
-            data-testid="skip-diplomacy-btn"
-            onClick={() => onDispatch({ type: 'skipDiplomacy', playerId: humanPlayerId }, true)}
-          >
-            Skip
-          </button>
-        </div>
         {renderForcedPeaceAndPrisoners()}
       </div>
     </section>

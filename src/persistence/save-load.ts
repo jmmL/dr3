@@ -4,6 +4,7 @@ import { validateStateInvariants } from '@/engine/invariants';
 
 export const SAVE_ENVELOPE_VERSION = 3 as const;
 export const DEFAULT_STORAGE_KEY = 'dr3:v3:save:slot-a';
+export const AUTOSAVE_STORAGE_KEY = 'dr3:v3:autosave';
 
 export interface SaveEnvelope {
   readonly envelopeVersion: typeof SAVE_ENVELOPE_VERSION;
@@ -11,13 +12,13 @@ export interface SaveEnvelope {
   readonly state: GameState;
 }
 
-export function serializeSave(state: GameState, now = new Date()): string {
+export function serializeSave(state: GameState, now = new Date(), indent = 2): string {
   const envelope: SaveEnvelope = {
     envelopeVersion: SAVE_ENVELOPE_VERSION,
     savedAt: now.toISOString(),
     state,
   };
-  return JSON.stringify(envelope, null, 2);
+  return JSON.stringify(envelope, null, indent);
 }
 
 export function deserializeSave(
@@ -117,6 +118,32 @@ export function loadFromLocalStorage(
     return deserializeSave(raw, catalog);
   } catch (err) {
     return fail(`Failed to read save from localStorage: ${String(err)}`);
+  }
+}
+
+/** Compact write on every state change, separate from the manual save slot. */
+export function writeAutosave(state: GameState): DomainResult<void> {
+  try {
+    localStorage.setItem(AUTOSAVE_STORAGE_KEY, serializeSave(state, new Date(), 0));
+    return ok(undefined);
+  } catch (err) {
+    return fail(`Autosave failed: ${String(err)}`);
+  }
+}
+
+/**
+ * Returns null when there is nothing to resume. An unreadable autosave is copied
+ * aside before the next write replaces it.
+ */
+export function readAutosave(catalog: ReferenceCatalog): DomainResult<GameState> | null {
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+    if (!raw) return null;
+    const result = deserializeSave(raw, catalog);
+    if (!result.ok) localStorage.setItem(`${AUTOSAVE_STORAGE_KEY}:rejected`, raw);
+    return result;
+  } catch {
+    return null;
   }
 }
 

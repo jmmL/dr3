@@ -1,0 +1,18 @@
+import type { Page } from '@playwright/test';
+
+/** Phones start with a short bottom sheet; open it before touching tabs or unit lists. */
+export async function openSheetDetails(page: Page) {
+  await page.getByTestId('board-svg').waitFor();
+  const handle = page.getByTestId('sheet-expand-btn');
+  if ((await handle.isVisible()) && (await handle.getAttribute('aria-expanded')) === 'false') {
+    await handle.click();
+  }
+}
+
+/** The open sheet covers most of the map, so close it before tapping a hex. */
+export async function closeSheetDetails(page: Page) {
+  const handle = page.getByTestId('sheet-expand-btn');
+  if ((await handle.isVisible()) && (await handle.getAttribute('aria-expanded')) === 'true') {
+    await handle.click();
+  }
+}
