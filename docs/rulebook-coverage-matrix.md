@@ -5,10 +5,12 @@ Section-by-section verification map linking Sections 1–31 of `docs/refs/dr3_ru
 Status legend:
 - `covered` — Basic Game rules and primary edge cases exercised through `applyAction` / `createInitialGameState`.
 
+Where `dr3_rules.json` and the printed rulebook differ, the engine follows the rulebook (see `rulebook-gaps.test.ts`). `covered` is not proof of completeness: multi-hex attacks, Bad Omens across all players' kingdoms, and some siege-counting rules are known gaps.
+
 | Section | Title | Status | Key Verified Rules & Edge Cases | Primary Vitest Coverage |
 |---|---|---|---|---|
-| 1 | Game | `covered` | 2–6 players, exact 20-turn limit, no extension past turn 20 | `setup.test.ts`, `turns.test.ts`, `rulebook-coverage.test.ts` |
-| 2 | Components | `covered` | 11 Basic identity cards, 20 personalities, 32 Basic diplomacy cards, 14 merc armies, 6 merc fleets, 131 national counters | `setup.test.ts`, `rulebook-coverage.test.ts` |
+| 1 | Game | `covered` | 2–6 players, 20-turn limit with no extension, immediate win on eliminating every opponent | `setup.test.ts`, `turns.test.ts`, `rulebook-coverage.test.ts` |
+| 2 | Components | `covered` | 11 Basic identity cards, 20 personalities, 32 Basic diplomacy cards, 13 merc armies, 2 merc fleets (printed rulebook p. 4), 131 national counters | `setup.test.ts`, `rulebook-coverage.test.ts` |
 | 3 | Setup | `covered` | Basic exclusions, random/chosen kingdoms, starting hexes, inside/outside castle starts | `setup.test.ts`, `rulebook-coverage.test.ts` |
 | 4 | Unit Types | `covered` | Monarch (leader, non-combat), Ambassador (teleport, 2-turn recovery), Regular Army/Fleet, Mercenaries, Castles | `setup.test.ts`, `rulebook-coverage.test.ts` |
 | 5 | Faction Classification | `covered` | Human (`4+` retreat) vs Non-Human (`3+` retreat: Neuth, Ghem, Zorn, Trolls), Mercenaries as Human | `movement-and-combat.test.ts`, `rulebook-coverage.test.ts` |
@@ -34,7 +36,7 @@ Status legend:
 | 25 | Combat | `covered` | Declaration/close/resolve order, Rule `25.12.1` hex completeness, Retreat Before Combat (`17.4.4` inside castle, `25.2.3` partial mixed-stack, `25.2.6`–`25.2.8` allied displacement), cross-boundary enforcement, ratio mod, pass `2×`, mountain `+1`, tie losses, advance | `movement-and-combat.test.ts`, `movement-restrictions.test.ts`, `scenarios-and-regression.test.ts`, `rulebook-coverage.test.ts`, `epic3-rules.test.ts` |
 | 26 | Leaders | `covered` | Multi-hop leader-assisted MP & inherited mercenary home-country bonuses (`26.3.2`), independent-move lock, Genius `+1`, Leader Fate rolls (`1` kill, `6` capture), lone leader passage fate rolls (`26.5`–`26.6`, max 1/turn) | `movement-and-combat.test.ts`, `rulebook-coverage.test.ts`, `epic3-rules.test.ts`, `epic4-rules.test.ts` |
 | 27 | Leader Adrift at Sea | `covered` | Fleet destruction Leader Fate / event shipwreck to Isle of Fright `(2,24)` as `castaway`, `-1` combat/siege penalty, friendly fleet rescue (`27.5`), combat debark reef block (`27.7`) | `rulebook-coverage.test.ts`, `epic4-rules.test.ts` |
-| 28 | Death & Capture of Monarchs | `covered` | Player elimination & ally deactivation, confusion & recovery, optional re-entry vote (`28.2.7`), nearest prison castle (`28.3.1`), 0-castle capture choice (`28.3.2`), prisoner release (`28.3.5`), execution & permanent `-1` penalty (`28.4`), Forced Peace (`28.5`) | `rulebook-coverage.test.ts`, `epic4-rules.test.ts` |
+| 28 | Death & Capture of Monarchs | `covered` | Player elimination & ally deactivation, confusion lasting the full roll & a new monarch (assassination included, bans lifted), optional re-entry vote (`28.2.7`), nearest prison castle (`28.3.1`), 0-castle capture choice (`28.3.2`), prisoner release (`28.3.5`), execution & permanent `-1` penalty in the victim's kingdom (`28.4`), Forced Peace (`28.5`) | `rulebook-coverage.test.ts`, `epic4-rules.test.ts` |
 | 29 | Victory Conditions | `covered` | Royal/non-royal castle plunder VP (`10×`/`5×`), monarch kill/capture VP (`70`/`40`/`30`), rankings & ties, causal log audit | `invariants-and-soak.test.ts`, `rulebook-coverage.test.ts` |
 | 30 | Special Kingdom Rules | `covered` | Troll regeneration at turn start (`30.1.4`), Zorn non-adjacent Nithmere deployment (`30.2.1`) | `setup.test.ts`, `hex-grid.test.ts`, `rulebook-coverage.test.ts` |
 | 31 | Cities vs Castles | `covered` | Only castled cities have intrinsic defense and can be besieged; non-castle cities (Farnot, Yando, Lepers, Gorpin, Troll cities) excluded | `setup.test.ts`, `rulebook-coverage.test.ts` |

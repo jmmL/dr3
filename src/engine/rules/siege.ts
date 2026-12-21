@@ -25,6 +25,7 @@ import { nextInt, rollDie } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
 import { PERSONALITY_IDS, explainPersonalityCombatModifier } from './personalities';
 import { activateFactionForPlayer, grantDeactivationGraceIfOccupied, releasePrisonerMonarch } from './diplomacy';
+import { firstRoundAfterFullTurns } from './succession';
 
 export interface SiegeValidation {
   readonly ok: boolean;
@@ -579,7 +580,7 @@ export function resolveMonarchFateRoll(
       ...faction,
       status: 'confused',
       controllerPlayerId: null,
-      confusionUntilRound: nextState.round + confRoll.value,
+      confusionUntilRound: firstRoundAfterFullTurns(nextState.round, confRoll.value),
       deactivationGracePlayerIds: gracePlayers,
     };
     nextDeactivated = [...nextDeactivated, factionId];
@@ -636,7 +637,7 @@ export function resolveMonarchFateRoll(
         ...faction,
         status: 'confused',
         controllerPlayerId: null,
-        confusionUntilRound: nextState.round + confRoll.value,
+        confusionUntilRound: firstRoundAfterFullTurns(nextState.round, confRoll.value),
       };
       nextDeactivated = [...nextDeactivated, factionId];
     }

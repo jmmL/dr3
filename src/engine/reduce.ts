@@ -20,7 +20,13 @@ import {
   resolveCasualtyChoice,
   resolveRetreatChoice,
 } from './rules/combat';
-import { advanceStage, endPlayerTurn, resolvePlayerReentryVote } from './rules/turns';
+import { reconcilePlunderedCastles } from './rules/succession';
+import {
+  advanceStage,
+  endGameIfOnePlayerRemains,
+  endPlayerTurn,
+  resolvePlayerReentryVote,
+} from './rules/turns';
 
 function applyActionCore(
   state: GameState,
@@ -40,7 +46,7 @@ function applyActionCore(
     case 'resolveEventLoss':
       return resolveEventLoss(state, action.playerId, action.counterId);
     case 'resolveEventReplacement':
-      return resolveEventReplacement(state, catalog, action.playerId, action.choice);
+      return resolveEventReplacement(state, action.playerId, action.choice);
     case 'drawDiplomacyCard':
       return drawDiplomacyCard(state, action.playerId, catalog);
     case 'attemptDiplomacy':
@@ -137,8 +143,9 @@ export function applyAction(
   if (!result.ok) {
     return result;
   }
-  if (Object.keys(result.value.activeSieges).length > 0) {
-    return ok(reconcileActiveSieges(result.value, catalog));
+  let next = reconcilePlunderedCastles(result.value);
+  if (Object.keys(next.activeSieges).length > 0) {
+    next = reconcileActiveSieges(next, catalog);
   }
-  return result;
+  return ok(endGameIfOnePlayerRemains(next));
 }

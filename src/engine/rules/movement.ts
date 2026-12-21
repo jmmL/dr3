@@ -16,6 +16,7 @@ import { canEndMovementAtHex, canUseLeaderAssistedMovement, findReachableHexes }
 import { endPlayerTurn, getActivePlayerId } from './turns';
 import { PERSONALITY_IDS } from './personalities';
 import { resolveMonarchFateRoll } from './siege';
+import { crownNewMonarch } from './succession';
 
 export function canCounterMoveThisTurn(
   state: GameState,
@@ -226,6 +227,7 @@ export function moveCounters(
   const startKingdom = firstHexLoc ? (getHex(catalog.map, firstHexLoc.col, firstHexLoc.row)?.kingdom ?? null) : null;
   const nextFactions = { ...state.factions };
   const violationNotes: string[] = [];
+  const crownedFactionIds = new Set<FactionId>();
   for (const stepCoord of dest.path) {
     const stepHex = getHex(catalog.map, stepCoord.col, stepCoord.row);
     if (!stepHex?.kingdom) continue;
@@ -235,7 +237,7 @@ export function moveCounters(
     if (f.id === startKingdom && (f.deactivationGracePlayerIds ?? []).includes(playerId)) {
       continue;
     }
-    if (f.status === 'neutral' || f.status === 'confused') {
+    if ((f.status === 'neutral' || f.status === 'confused') && !crownedFactionIds.has(f.id)) {
       const existingPenalty = f.diplomaticPenalties[playerId] ?? 0;
       const wasConfused = f.status === 'confused';
       const wasForcedPeace = Boolean(f.forcedPeaceUntilRound && state.round < f.forcedPeaceUntilRound);
@@ -243,8 +245,6 @@ export function moveCounters(
         const fName = catalog.factions.get(f.id)!.name;
         nextFactions[f.id] = {
           ...f,
-          status: wasConfused ? 'neutral' : f.status,
-          confusionUntilRound: wasConfused ? null : f.confusionUntilRound,
           forcedPeaceUntilRound: wasForcedPeace ? null : f.forcedPeaceUntilRound,
           diplomaticPenalties: {
             ...f.diplomaticPenalties,
@@ -252,6 +252,7 @@ export function moveCounters(
           },
         };
         if (wasConfused) {
+          crownedFactionIds.add(f.id);
           violationNotes.push(`violated confused ${fName} (-1 diplomatic penalty, new monarch crowned)`);
         } else if (wasForcedPeace) {
           violationNotes.push(`violated Forced Peace ${fName} (Forced Peace ended early, -1 diplomatic penalty)`);
@@ -282,6 +283,9 @@ export function moveCounters(
     counters: nextCounters,
     factions: nextFactions,
   };
+  for (const factionId of crownedFactionIds) {
+    nextState = crownNewMonarch(nextState, catalog, factionId);
+  }
 
   const passageNotes: string[] = [];
   const vpAwards: VpAwardRecord[] = [];

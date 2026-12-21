@@ -62,8 +62,8 @@ describe('Basic Game Setup (Rules 1, 3, 4, 13, 30, 31)', () => {
     expect(state.diplomacyDeck).toHaveLength(32);
     expect(state.diplomacyDiscard).toHaveLength(0);
 
-    // 131 national counters + 14 mercenary armies + 6 mercenary fleets = 151 physical counters
-    expect(Object.keys(state.counters)).toHaveLength(151);
+    // 131 national counters + 13 mercenary armies + 2 mercenary fleets = 146 physical counters
+    expect(Object.keys(state.counters)).toHaveLength(146);
 
     // Only player kingdoms (Hothior: 11 counters, Mivior: 15 counters) are deployed on map
     const onMap = Object.values(state.counters).filter((c) => c.location.kind === 'hex');

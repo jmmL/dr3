@@ -27,6 +27,7 @@ import {
   listLegalZornPlacementHexes,
 } from './deployment';
 import { reconcileActiveSieges } from './siege';
+import { crownNewMonarch, findCastleOccupier, firstRoundAfterFullTurns, killNonPlayerMonarch, returnCastlesToNeutral } from './succession';
 
 function hasDeploymentConflictAtHex(
   counters: Readonly<Record<CounterId, Counter>>,
@@ -519,6 +520,7 @@ export function evaluateExpiredDeactivationGracePeriods(
 ): GameState {
   const nextFactions = { ...state.factions };
   const logs: GameState['log'][number][] = [];
+  const crownedFactionIds: FactionId[] = [];
   let nextLogId = state.nextLogId;
   let changed = false;
 
@@ -555,13 +557,12 @@ export function evaluateExpiredDeactivationGracePeriods(
         const wasConfused = faction.status === 'confused';
         updatedFaction = {
           ...updatedFaction,
-          status: wasConfused ? 'neutral' : faction.status,
-          confusionUntilRound: wasConfused ? null : faction.confusionUntilRound,
           diplomaticPenalties: {
             ...faction.diplomaticPenalties,
             [playerId]: Math.max(1, existingPen),
           },
         };
+        if (wasConfused) crownedFactionIds.push(faction.id);
         logs.push({
           id: nextLogId++,
           round: state.round,
@@ -586,12 +587,13 @@ export function evaluateExpiredDeactivationGracePeriods(
   }
 
   if (!changed) return state;
-  return {
+  const evaluated: GameState = {
     ...state,
     factions: nextFactions,
     log: [...state.log, ...logs],
     nextLogId,
   };
+  return crownedFactionIds.reduce((s, fid) => crownNewMonarch(s, catalog, fid), evaluated);
 }
 
 /**
@@ -947,33 +949,18 @@ export function attemptDiplomacy(
     let msg = '';
 
     if (rAtt.value > rDef.value) {
-      // Monarch killed -> kingdom deactivates (no VP per Rule 12.3.3.5 / 29.4.1)
-      const gracePlayers = grantDeactivationGraceIfOccupied(
-        assnState,
-        catalog,
-        targetFactionId,
-        targetFaction.controllerPlayerId,
-      );
+      // Monarch killed -> kingdom deactivates into confusion (no VP per Rules 12.3.3.5, 28.1.1, 29.4.1)
+      const death = killNonPlayerMonarch(assnState, catalog, targetFactionId);
       assnState = {
-        ...assnState,
+        ...death.state,
         factions: {
-          ...assnState.factions,
-          [targetFactionId]: {
-            ...targetFaction,
-            status: 'neutral',
-            controllerPlayerId: null,
-            personalityRevealed: true,
-            deactivationGracePlayerIds: gracePlayers,
-          },
-        },
-        turnState: {
-          ...assnState.turnState,
-          deactivatedFactionIds: [...assnState.turnState.deactivatedFactionIds, targetFactionId],
+          ...death.state.factions,
+          [targetFactionId]: { ...death.state.factions[targetFactionId]!, personalityRevealed: true },
         },
       };
       const ret = placeReturningAmbassador(assnState, catalog, playerId);
       assnState = ret.state;
-      msg = `${player.name} assassinated ${targetDef.name}'s monarch (${rAtt.value} vs ${rDef.value})! ${targetDef.name} deactivates (0 VP).${ret.note ? ` (${ret.note})` : ''}`;
+      msg = `${player.name} assassinated ${targetDef.name}'s monarch (${rAtt.value} vs ${rDef.value})! ${targetDef.name} enters confusion for ${death.confusionTurns} round(s) (0 VP).${ret.note ? ` (${ret.note})` : ''}`;
     } else if (rDef.value > rAtt.value) {
       assnState = markAmbassadorKilled(assnState, playerId, state.round + 3);
       assnState = {
@@ -1395,7 +1382,10 @@ export function attemptDiplomacy(
 
   if (consequence.banishTurns > 0) {
     const existingUntil = targetFaction.banishedUntilRound[playerId] ?? state.round;
-    const newUntil = Math.max(existingUntil, state.round) + consequence.banishTurns;
+    const newUntil = Math.max(
+      existingUntil + consequence.banishTurns,
+      firstRoundAfterFullTurns(state.round, consequence.banishTurns),
+    );
     updatedFactions[targetFactionId] = {
       ...updatedFactions[targetFactionId]!,
       banishedUntilRound: {
@@ -1569,67 +1559,43 @@ function performPrisonerExecution(
 ): GameState {
   const monarch = state.counters[monarchId]!;
   const factionId = monarch.factionId;
-  const faction = factionId !== 'mercenary' ? state.factions[factionId] : undefined;
-  let rng = state.rng;
-
-  const nextCounters: Record<CounterId, Counter> = {
-    ...state.counters,
-    [monarchId]: {
-      ...monarch,
-      ownerPlayerId: null,
-      location: { kind: 'eliminated' },
+  let next: GameState = {
+    ...state,
+    counters: {
+      ...state.counters,
+      [monarchId]: { ...monarch, ownerPlayerId: null, location: { kind: 'eliminated' } },
     },
   };
 
-  const nextFactions: Record<FactionId, FactionState> = { ...state.factions };
-  let nextDeactivated = [...state.turnState.deactivatedFactionIds];
-
-  if (monarch.factionId !== 'mercenary' && faction && faction.status === 'allied') {
-    const fId = monarch.factionId;
-    const confRoll = rollDie(rng, 6);
-    rng = confRoll.rng;
-    const gracePlayers = grantDeactivationGraceIfOccupied(
-      { ...state, counters: nextCounters, factions: nextFactions },
-      catalog,
-      fId,
-      faction.controllerPlayerId,
-    );
-    nextFactions[fId] = {
-      ...faction,
-      status: 'confused',
-      controllerPlayerId: null,
-      confusionUntilRound: state.round + confRoll.value,
-      deactivationGracePlayerIds: gracePlayers,
-    };
-    if (!nextDeactivated.includes(fId)) {
-      nextDeactivated = [...nextDeactivated, fId];
+  const status = factionId !== 'mercenary' ? next.factions[factionId]?.status : undefined;
+  if (factionId !== 'mercenary' && status) {
+    // A captive's kingdom may already have left its alliance; it still needs a new monarch.
+    if (status === 'allied' || status === 'neutral') {
+      next = killNonPlayerMonarch(next, catalog, factionId).state;
     }
-  }
-
-  // Rule 28.4.4: Permanent -1 modifier on player's future diplomacy across all non-player kingdoms
-  for (const f of Object.values(nextFactions)) {
-    if (f.status !== 'player') {
-      nextFactions[f.id] = {
-        ...f,
-        diplomaticPenalties: {
-          ...f.diplomaticPenalties,
-          [playerId]: (f.diplomaticPenalties[playerId] ?? 0) + 1,
+    // Rule 28.4.3: permanent diplomatic penalty in the slain monarch's kingdom only
+    const victim = next.factions[factionId]!;
+    next = {
+      ...next,
+      factions: {
+        ...next.factions,
+        [factionId]: {
+          ...victim,
+          diplomaticPenalties: {
+            ...victim.diplomaticPenalties,
+            [playerId]: (victim.diplomaticPenalties[playerId] ?? 0) + 1,
+          },
         },
-      };
-    }
+      },
+    };
   }
 
+  const victimName =
+    (factionId !== 'mercenary' ? catalog.factions.get(factionId)?.name : undefined) ?? 'the kingdom';
   const player = state.players[playerId]!;
   return {
-    ...state,
+    ...next,
     revision: state.revision + 1,
-    rng,
-    counters: nextCounters,
-    factions: nextFactions,
-    turnState: {
-      ...state.turnState,
-      deactivatedFactionIds: nextDeactivated,
-    },
     log: [
       ...state.log,
       {
@@ -1637,7 +1603,7 @@ function performPrisonerExecution(
         round: state.round,
         playerId,
         stage: state.stage,
-        message: `${player.name} executed captive ${monarch.name} (0 extra VP; permanent -1 diplomacy penalty across non-player kingdoms).`,
+        message: `${player.name} executed captive ${monarch.name} (0 extra VP; permanent -1 diplomacy penalty with ${victimName}).`,
         ruleRef,
       },
     ],
@@ -1759,7 +1725,7 @@ export function listEligibleForcedPeaceTargets(
         c.originalFactionId === faction.id &&
         c.isRoyal &&
         c.plundered &&
-        c.controlledByPlayerId === playerId,
+        findCastleOccupier(state, c) === playerId,
     );
 
     if (!prisoner && !occupiedRoyal) continue;
@@ -1851,7 +1817,7 @@ export function attemptForcedPeace(
   // Succeeded: roll 1d6 duration, deactivate kingdom immediately, withdraw forces & release monarch (Rules 17.13.9, 28.5.4)
   const durRoll = rollDie(rng, 6);
   rng = durRoll.rng;
-  const untilRound = state.round + durRoll.value;
+  const untilRound = firstRoundAfterFullTurns(state.round, durRoll.value);
 
   const nextCounters = { ...state.counters };
   for (const c of Object.values(nextCounters)) {
@@ -1866,21 +1832,17 @@ export function attemptForcedPeace(
     }
   }
 
-  const releasedCastleIds = new Set<string>();
-  const nextCastles = { ...state.castles };
-  for (const castle of Object.values(nextCastles)) {
-    if (castle.originalFactionId === targetFactionId && !castle.plundered) {
-      nextCastles[castle.id] = { ...castle, controlledByPlayerId: null };
-      releasedCastleIds.add(castle.id);
-    }
-  }
+  const releasedCastleIds = new Set(
+    Object.values(state.castles)
+      .filter((c) => c.originalFactionId === targetFactionId && !c.plundered)
+      .map((c) => c.id),
+  );
 
   let nextState: GameState = {
     ...state,
     revision: state.revision + 1,
     rng,
     counters: nextCounters,
-    castles: nextCastles,
     factions: {
       ...state.factions,
       [targetFactionId]: {
@@ -1889,7 +1851,6 @@ export function attemptForcedPeace(
         controllerPlayerId: null,
         confusionUntilRound: null,
         forcedPeaceUntilRound: untilRound,
-        personalityRevealed: false,
         deactivationGracePlayerIds: [],
       },
     },
@@ -1899,6 +1860,8 @@ export function attemptForcedPeace(
       deactivatedFactionIds: state.turnState.deactivatedFactionIds.filter((id) => id !== targetFactionId),
     },
   };
+
+  nextState = returnCastlesToNeutral(nextState, new Set([targetFactionId]));
 
   for (const c of Object.values(nextState.counters)) {
     if (c.location.kind === 'prison' && releasedCastleIds.has(c.location.castleId)) {
