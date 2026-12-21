@@ -36,6 +36,9 @@
 - **Phone layout & e2e:** At ≤960px the drawer is a short bottom sheet (`sheet-expand-btn` opens units/tabs) and touch taps preview a move before committing. E2E specs use `openSheetDetails` / `closeSheetDetails` (`src/test/e2e/helpers.ts`); `computeViewportInsets` must mirror the CSS breakpoints. Every state change autosaves to `dr3:v3:autosave`.
 - **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 
+- **Printed rulebook over paraphrase:** `docs/refs/dr3_rules.json` omits or misstates some rules (elimination victory, assassination ties, mercenary counts). Check the printed rulebook before treating a rule as covered.
+- **Leaving an alliance:** route monarch deaths and successors through `src/engine/rules/succession.ts`, so confusion timing, castle ownership and grudges stay consistent.
+
 ## Toolchain
 
 - Node `24.x` (`.nvmrc`)
