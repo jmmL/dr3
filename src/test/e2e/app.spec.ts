@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { closeSheetDetails, openSheetDetails } from './helpers';
 
 test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
   test('human and CPU execute Turn 1 with pan/zoom, hover path preview, tabbed drawer, and save/load', async ({
@@ -15,6 +16,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     });
 
     await page.goto('/');
+    await openSheetDetails(page);
 
     const svg = page.getByTestId('board-svg');
     await expect(svg).toBeVisible();
@@ -66,6 +68,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     await expect(page.getByTestId('side-drawer')).toBeHidden();
     await page.getByTestId('toggle-drawer-btn').click();
     await expect(page.getByTestId('side-drawer')).toBeVisible();
+    await openSheetDetails(page);
 
     // Wait for human's turn in Step A
     await expect(page.getByTestId('roll-event-btn')).toBeVisible({ timeout: 8000 });
@@ -117,6 +120,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
 
     // Step E: Movement — click Port Lork (9,17), hover a reachable hex to verify path preview, then move!
     await expect(page.getByTestId('stage-movement-panel')).toBeVisible();
+    await closeSheetDetails(page);
     await svg.locator('polygon[data-hex="9,17"]').click();
     await expect(page.getByTestId('hex-inspector')).toContainText('Port Lork');
     await expect(page.getByTestId('movement-budget-info')).toContainText('7 MP');
@@ -159,6 +163,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     });
 
     // Switch to Realms and Chronicle tabs cleanly
+    await openSheetDetails(page);
     await page.getByTestId('tab-realms').click();
     await expect(page.getByTestId('player-row-p0')).toBeVisible();
     await page.getByTestId('tab-chronicle').click();
@@ -186,6 +191,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     await expect(page.getByTestId('zorn-deployment-panel')).toBeVisible();
     await expect(page.getByTestId('zorn-deployment-panel')).toContainText('Placed 0 / 8');
 
+    await page.getByRole('button', { name: 'Fit' }).click();
     const firstHighlighted = page.locator('polygon.hex-cell[data-highlighted="true"]').first();
     await firstHighlighted.click();
     await expect(page.getByTestId('zorn-deployment-panel')).toContainText('Placed 1 / 8');
@@ -209,6 +215,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     });
 
     await page.goto('/');
+    await openSheetDetails(page);
     const svg = page.getByTestId('board-svg');
     await expect(svg).toBeVisible();
     await page.getByRole('button', { name: 'Fit' }).click();
@@ -227,6 +234,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     await page.getByRole('menuitem', { name: 'Dev Scenarios…' }).click();
     await expect(page.getByTestId('dev-scenarios-modal')).toBeVisible();
     await page.getByTestId('scenario-btn-mountain_pass_ambush').click();
+    await closeSheetDetails(page);
     await expect(page.getByTestId('stage-combat-panel')).toBeVisible();
     await svg.locator('polygon[data-hex="7,14"]').hover();
     await expect(page.getByTestId('combat-glassbox')).toContainText('2× Mountain Pass');
@@ -249,6 +257,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     await page.getByTestId('game-menu-btn').click();
     await page.getByRole('menuitem', { name: 'Dev Scenarios…' }).click();
     await page.getByTestId('scenario-btn-amphibious_landing').click();
+    await openSheetDetails(page);
     await expect(page.getByTestId('fleet-cargo-list')).toBeVisible();
     await page.getByTestId('debark-port_lork_unit#1').click();
     await expect(page.getByTestId('hex-inspector')).toContainText('Port Lork Unit #1');

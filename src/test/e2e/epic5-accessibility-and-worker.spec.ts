@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openSheetDetails } from './helpers';
 
 test.describe('Epic 5 — Web Worker CPU, Accessibility & Colorblind Badges', () => {
   test('offloads CPU turn to Web Worker, cancels cleanly on New Game, and exposes ARIA + keyboard navigation + monogram badges', async ({
@@ -14,6 +15,7 @@ test.describe('Epic 5 — Web Worker CPU, Accessibility & Colorblind Badges', ()
     });
 
     await page.goto('/');
+    await openSheetDetails(page);
 
     // Wait for SVG board & colorblind monogram badge in TurnHud
     await expect(page.getByTestId('board-svg')).toBeVisible();

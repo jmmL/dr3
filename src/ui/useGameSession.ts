@@ -16,6 +16,7 @@ import {
   listFriendlyMercenaryPlacementHexes,
 } from '@/engine/rules/events';
 import {
+  explainMovementRoute,
   findReachableHexes,
   getCountersAtHex,
   type ReachableDestination,
@@ -32,9 +33,11 @@ import {
   deserializeSave,
   loadFromLocalStorage,
   popUndo,
+  readAutosave,
   recordUndoTransition,
   saveToLocalStorage,
   serializeSave,
+  writeAutosave,
 } from '@/persistence/save-load';
 import type { Counter, CounterId, FactionId, GameAction, GameState, HexCoord } from '@/engine/types';
 import { hexKey } from '@/engine/types';
@@ -77,11 +80,24 @@ declare global {
 
 export function useGameSession() {
   const catalog = useMemo(() => loadReferenceCatalog(), []);
-  const [state, setState] = useState<GameState>(() => buildInitialState());
+  const [restored] = useState(() => readAutosave(catalog));
+  const [state, setState] = useState<GameState>(() =>
+    restored?.ok ? restored.value : buildInitialState(),
+  );
   const [undoHistory, setUndoHistory] = useState(() => createUndoHistory());
   const [selectedHex, setSelectedHex] = useState<HexCoord | null>(null);
   const [selectedCounterIds, setSelectedCounterIds] = useState<CounterId[]>([]);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(() => {
+    if (!restored) return null;
+    if (!restored.ok) return `Could not resume your last game: ${restored.reason}`;
+    return restored.value.revision > 0 ? 'Resumed your last game.' : null;
+  });
+  // A tapped move awaiting confirmation; stale once the state or selection changes.
+  const [moveDraft, setMoveDraft] = useState<{
+    readonly to: HexCoord;
+    readonly state: GameState;
+    readonly counterIds: readonly CounterId[];
+  } | null>(null);
   const [cpuThinking, setCpuThinking] = useState(false);
   const skipNextSelectionClearRef = useRef(false);
   const workerClientRef = useRef<CpuWorkerClient | null>(null);
@@ -94,6 +110,11 @@ export function useGameSession() {
       workerClientRef.current?.dispose();
     };
   }, []);
+
+  useEffect(() => {
+    const res = writeAutosave(state);
+    if (!res.ok) setStatusMessage(res.reason);
+  }, [state]);
 
   const view = useMemo(() => getPlayerView(state, HUMAN_PLAYER_ID), [state]);
   const activePlayerId = getActivePlayerId(state);
@@ -287,8 +308,34 @@ export function useGameSession() {
     return catalog.factions.get(humanFaction)!.capitalCoord;
   }, [selectedHex, state.players, state.counters, catalog.factions]);
 
-  const handleSelectHex = useCallback(
+  const pendingMove = useMemo(() => {
+    if (!moveDraft || moveDraft.state !== state || moveDraft.counterIds !== selectedCounterIds) {
+      return null;
+    }
+    const destination = reachableDestinations.get(hexKey(moveDraft.to.col, moveDraft.to.row));
+    if (!destination) return null;
+    const counters = selectedCounterIds
+      .map((id) => state.counters[id])
+      .filter((c): c is Counter => Boolean(c));
+    const route = explainMovementRoute(state, catalog, HUMAN_PLAYER_ID, counters, destination);
+    return route ? { to: moveDraft.to, destination, route, unitCount: counters.length } : null;
+  }, [moveDraft, state, selectedCounterIds, reachableDestinations, catalog]);
+
+  const performMove = useCallback(
     (coord: HexCoord) => {
+      dispatchAction(
+        { type: 'moveCounters', playerId: HUMAN_PLAYER_ID, counterIds: selectedCounterIds, to: coord },
+        true,
+      );
+      setMoveDraft(null);
+      setSelectedHex(coord);
+      setSelectedCounterIds([]);
+    },
+    [dispatchAction, selectedCounterIds],
+  );
+
+  const handleSelectHex = useCallback(
+    (coord: HexCoord, options?: { readonly preview?: boolean }) => {
       const clickedKey = hexKey(coord.col, coord.row);
       const pending = state.pendingDecisions[0];
 
@@ -307,17 +354,13 @@ export function useGameSession() {
         selectedCounterIds.length > 0 &&
         reachableDestinations.has(clickedKey)
       ) {
-        dispatchAction(
-          {
-            type: 'moveCounters',
-            playerId: HUMAN_PLAYER_ID,
-            counterIds: selectedCounterIds,
-            to: coord,
-          },
-          true,
-        );
-        setSelectedHex(coord);
-        setSelectedCounterIds([]);
+        const isSecondTap =
+          pendingMove?.to.col === coord.col && pendingMove.to.row === coord.row;
+        if (options?.preview && !isSecondTap) {
+          setMoveDraft({ to: coord, state, counterIds: selectedCounterIds });
+          return;
+        }
+        performMove(coord);
         return;
       }
 
@@ -342,6 +385,7 @@ export function useGameSession() {
         return;
       }
 
+      setMoveDraft(null);
       setSelectedHex(coord);
       if (isHumanTurn && (state.stage === 'movement' || state.stage === 'combat')) {
         const mine = getCountersAtHex(state, coord.col, coord.row).filter(
@@ -353,7 +397,16 @@ export function useGameSession() {
         setSelectedCounterIds(autoPick.map((c) => c.id));
       }
     },
-    [state, isHumanTurn, selectedCounterIds, reachableDestinations, attackableHexKeys, dispatchAction],
+    [
+      state,
+      isHumanTurn,
+      selectedCounterIds,
+      reachableDestinations,
+      attackableHexKeys,
+      dispatchAction,
+      pendingMove,
+      performMove,
+    ],
   );
 
   const eligibleSiegeCastles = useMemo(() => {
@@ -504,6 +557,9 @@ export function useGameSession() {
     friendlyPortHexes: listFriendlyMercenaryPlacementHexes(state, HUMAN_PLAYER_ID, true),
     dispatchAction,
     handleSelectHex,
+    pendingMove,
+    confirmMove: () => pendingMove && performMove(pendingMove.to),
+    cancelMove: () => setMoveDraft(null),
     toggleCounterSelection: (cid: CounterId) =>
       setSelectedCounterIds((prev) =>
         prev.includes(cid) ? prev.filter((id) => id !== cid) : [...prev, cid],

@@ -142,9 +142,10 @@ export const TurnHud: React.FC<TurnHudProps> = ({
           disabled={!canUndo}
           onClick={onUndo}
           title="Undo last reversible action"
+          aria-label="Undo"
         >
           <UndoIcon size={13} />
-          <span>Undo</span>
+          <span className="btn-label">Undo</span>
         </button>
 
         <div className="menu-anchor" ref={menuRef}>
@@ -152,13 +153,14 @@ export const TurnHud: React.FC<TurnHudProps> = ({
             type="button"
             className={`btn-bar ${menuOpen ? 'btn-bar--active' : ''}`}
             data-testid="game-menu-btn"
+            aria-label="Menu"
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             aria-controls="game-menu-dropdown"
             onClick={() => setMenuOpen((o) => !o)}
           >
             <MenuIcon size={13} />
-            <span>Menu</span>
+            <span className="btn-label">Menu</span>
           </button>
           {menuOpen && (
             <div

@@ -60,6 +60,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<DrawerTab>('inspect');
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
+  // Only affects phones, where the sheet starts short so the map stays visible.
+  const [expanded, setExpanded] = useState(false);
   const tabRefs = useRef<Partial<Record<DrawerTab, HTMLButtonElement | null>>>({});
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: DrawerTab) => {
@@ -91,7 +93,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
 
   return (
-    <aside className="drawer" aria-label="Game Inspector and Log" data-testid="side-drawer">
+    <aside
+      className={`drawer ${expanded ? 'drawer--expanded' : ''}`}
+      aria-label="Game Inspector and Log"
+      data-testid="side-drawer"
+    >
+      <button
+        type="button"
+        className="sheet-handle"
+        data-testid="sheet-expand-btn"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        {expanded ? 'Hide details ▾' : 'Units & details ▴'}
+      </button>
       <div className="drawer-pinned" id="game-controls" tabIndex={-1}>
         {statusMessage && (
           <div className="status-banner" role="status" aria-live="polite" data-testid="status-banner">

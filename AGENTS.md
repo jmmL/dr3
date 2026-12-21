@@ -33,6 +33,7 @@
 - **Eliminated players on the scoreboard:** Keep eliminated players rendered in `Sidebar` (`Turn Order & Standings`) with an `Elim` marker alongside `roundOrder` seats so Rule 29 VP standings remain inspectable after Turn 1 knockouts.
 - **Full Playwright suite:** `npm run test:e2e` runs Chromium + iOS Safari/WebKit + Firefox (`npm run test:e2e:portable` runs Chromium; Firefox binary requires `npx playwright install firefox`).
 - **Local reference PDFs:** Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted and ignored (`docs/refs/*.pdf`) unless explicitly authorized.
+- **Phone layout & e2e:** At ≤960px the drawer is a short bottom sheet (`sheet-expand-btn` opens units/tabs) and touch taps preview a move before committing. E2E specs use `openSheetDetails` / `closeSheetDetails` (`src/test/e2e/helpers.ts`); `computeViewportInsets` must mirror the CSS breakpoints. Every state change autosaves to `dr3:v3:autosave`.
 - **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 
 ## Toolchain

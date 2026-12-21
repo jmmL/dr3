@@ -18,6 +18,22 @@ interface UseMapCameraOptions {
 }
 
 const DRAG_THRESHOLD_PX = 6;
+/** Starting zoom on small screens: hexes about 42px wide, large enough to tap. */
+const TOUCH_START_SCALE = 0.7;
+const TOUCH_MAX_SCALE = 1.4;
+
+/** Screen space covered by the floating panels. Mirrors the breakpoints in app.css. */
+export function computeViewportInsets(drawerOpen: boolean) {
+  const width = typeof window === 'undefined' ? 1280 : window.innerWidth;
+  const height = typeof window === 'undefined' ? 860 : window.innerHeight;
+  if (width > 960) {
+    return { topInset: 62, rightInset: drawerOpen ? 360 : 0, bottomInset: 0 };
+  }
+  if (width > height && height <= 600) {
+    return { topInset: 56, rightInset: drawerOpen ? 316 : 0, bottomInset: 0 };
+  }
+  return { topInset: 88, rightInset: 0, bottomInset: drawerOpen ? Math.round(height * 0.3) : 0 };
+}
 
 export function useMapCamera({
   imageWidth,
@@ -61,7 +77,7 @@ export function useMapCamera({
     (next: CameraState, vw: number, vh: number): CameraState => {
       const fit = computeFitScale(vw, vh);
       const minScale = Math.max(0.1, fit * minZoomRatio);
-      const maxScale = Math.max(minScale * 2, fit * maxZoomRatio);
+      const maxScale = Math.max(minScale * 2, fit * maxZoomRatio, TOUCH_MAX_SCALE);
       const scale = Math.min(maxScale, Math.max(minScale, next.scale));
 
       const mapW = imageWidth * scale;
@@ -115,7 +131,11 @@ export function useMapCamera({
       if (!initializedRef.current) {
         initializedRef.current = true;
         const coverScale = Math.max(width / imageWidth, height / imageHeight);
-        const startScale = Math.max(newFit, coverScale * 1.12);
+        const startScale = Math.max(
+          newFit,
+          coverScale * 1.12,
+          window.innerWidth <= 960 ? TOUCH_START_SCALE : 0,
+        );
         const mapW = imageWidth * startScale;
         const mapH = imageHeight * startScale;
         const focus = initialFocusRef.current ?? { x: imageWidth / 2, y: imageHeight / 2 };

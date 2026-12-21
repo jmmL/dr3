@@ -9,7 +9,7 @@ import {
   mapHexCenter,
   mapHexPolygonPoints,
 } from '@/ui/map-calibration';
-import { useMapCamera } from '@/ui/useMapCamera';
+import { computeViewportInsets, useMapCamera } from '@/ui/useMapCamera';
 import { useBoardKeyboard } from '@/ui/useBoardKeyboard';
 import { CounterChitLayer } from './CounterChitLayer';
 import { MapAuditLegend, MapAuditSvgLayer, buildAuditGeometry } from './MapAuditLayer';
@@ -25,7 +25,8 @@ interface HexBoardProps {
   readonly reachableDestinations: ReadonlyMap<string, ReachableDestination>;
   readonly highlightedHexCosts: ReadonlyMap<string, number | null>;
   readonly attackableHexKeys: ReadonlySet<string>;
-  readonly onSelectHex: (coord: HexCoord) => void;
+  readonly previewDestination?: ReachableDestination | null;
+  readonly onSelectHex: (coord: HexCoord, options?: { readonly preview?: boolean }) => void;
   readonly onHoverHexKey?: (key: string | null) => void;
 }
 
@@ -38,9 +39,11 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   reachableDestinations,
   highlightedHexCosts,
   attackableHexKeys,
+  previewDestination,
   onSelectHex,
   onHoverHexKey,
 }) => {
+  const pointerTypeRef = React.useRef('mouse');
   const cal = MINARIA_MAP_CALIBRATION;
   const [showGrid, setShowGrid] = useState(false);
   const [showAudit, setShowAudit] = useState(false);
@@ -55,21 +58,11 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     () => mapHexCenter(focusHex.col, focusHex.row, cal),
     [focusHex.col, focusHex.row, cal],
   );
-  const isDesktop = typeof window === 'undefined' ? true : window.innerWidth > 960;
-  const mobileBottomInset =
-    !isDesktop
-      ? drawerOpen
-        ? Math.round((typeof window !== 'undefined' ? window.innerHeight : 844) * 0.41 + 64)
-        : 56
-      : 0;
-
   const cam = useMapCamera({
     imageWidth: cal.imageWidth,
     imageHeight: cal.imageHeight,
     initialFocusPoint,
-    rightInset: drawerOpen && isDesktop ? 360 : 0,
-    topInset: isDesktop ? 62 : 96,
-    bottomInset: mobileBottomInset,
+    ...computeViewportInsets(drawerOpen),
   });
 
   // Re-frame camera cleanly when starting a new game, switching faction, or loading a scenario
@@ -148,7 +141,8 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   );
 
   const selectedKey = selectedHex ? hexKey(selectedHex.col, selectedHex.row) : null;
-  const hoveredDest = hoveredKey ? reachableDestinations.get(hoveredKey) : undefined;
+  const hoveredDest =
+    previewDestination ?? (hoveredKey ? reachableDestinations.get(hoveredKey) : undefined);
   const pathPreviewPoints = useMemo(() => {
     if (!hoveredDest || !selectedHex) return null;
     const coords: HexCoord[] = [selectedHex, ...hoveredDest.path];
@@ -179,7 +173,8 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   const handleHexClick = (col: number, row: number) => {
     if (cam.consumeClickSuppression()) return;
     boardKeyboard.setCursorHex({ col, row });
-    onSelectHex({ col, row });
+    // A finger can't hover to check a route first, so touch and pen taps preview the move.
+    onSelectHex({ col, row }, { preview: pointerTypeRef.current !== 'mouse' });
   };
 
   const handleCenterOnFocus = () => {
@@ -204,6 +199,9 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         tabIndex={0}
         role="application"
         aria-label="Interactive hex map of Minaria. Arrow keys pan, Shift+Arrow moves hex cursor, Enter or Space selects hex, N and P cycle friendly stacks."
+        onPointerDownCapture={(e) => {
+          pointerTypeRef.current = e.pointerType;
+        }}
         onPointerDown={cam.handlePointerDown}
         onPointerMove={cam.handlePointerMove}
         onPointerUp={cam.handlePointerUpOrCancel}
@@ -267,7 +265,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                     data-hex={key}
                     data-highlighted={isHighlighted ? 'true' : undefined}
                     data-attackable={isAttackable ? 'true' : undefined}
-                    onMouseEnter={() => setHoveredKey(key)}
+                    onPointerEnter={(e) => e.pointerType === 'mouse' && setHoveredKey(key)}
                     onMouseLeave={() => setHoveredKey((cur) => (cur === key ? null : cur))}
                     onClick={() => handleHexClick(hex.col, hex.row)}
                   />
