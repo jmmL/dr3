@@ -34,6 +34,7 @@ import {
   evaluateMonarchThreat,
   scoreMultiHexAttack,
 } from './cpu-tactics';
+import { chooseEncirclementMove, listSiegeHoldIds } from './cpu-siege';
 
 function minHexDistance(from: HexCoord, targets: readonly HexCoord[]): number {
   let best = Infinity;
@@ -288,13 +289,40 @@ function chooseMovementAction(
   }
   if (enemyTargets.length === 0) return null;
 
+  const siegeHoldIds = listSiegeHoldIds(proj, catalog, cpuId);
+
+  // Split stacks to close the ring around an enemy castle when it can be done this turn
+  const unavailableIds = new Set(siegeHoldIds);
+  const homeMonarchHex =
+    monarchThreat && monarchThreat.threatHexes.length > 0 ? monarchThreat.monarchCoord : null;
+  for (const c of Object.values(view.counters)) {
+    if (c.location.kind !== 'hex') continue;
+    const { col, row, insideCastle } = c.location;
+    const escortsThreatenedMonarch =
+      !insideCastle && homeMonarchHex?.col === col && homeMonarchHex.row === row;
+    const kingdom = getHex(catalog.map, col, row)?.kingdom;
+    const mustLeaveKingdom = Boolean(
+      kingdom && view.factions[kingdom as FactionId]?.deactivationGracePlayerIds?.includes(cpuId),
+    );
+    if (escortsThreatenedMonarch || mustLeaveKingdom) unavailableIds.add(c.id);
+  }
+  const encircle = chooseEncirclementMove(proj, catalog, cpuId, unavailableIds);
+  if (encircle) {
+    return {
+      type: 'moveCounters',
+      playerId: cpuId,
+      counterIds: encircle.counterIds,
+      to: encircle.to,
+    };
+  }
+
   const siegePlan = buildCastleSiegePlan(view, proj, catalog, cpuId);
 
   // Group unmoved, movable CPU counters by hex & type (land vs fleet)
   const stacksByKey = new Map<string, Counter[]>();
   for (const c of Object.values(view.counters)) {
     if (c.ownerPlayerId !== cpuId || c.hasMoved || c.location.kind !== 'hex') continue;
-    if (c.type === 'ambassador') continue;
+    if (c.type === 'ambassador' || siegeHoldIds.has(c.id)) continue;
     if (!canCounterMoveThisTurn(proj, c, cpuId).ok) continue;
     const stackKey = `${c.location.col},${c.location.row}:${c.type === 'fleet' ? 'fleet' : 'land'}`;
     const list = stacksByKey.get(stackKey) ?? [];
@@ -464,6 +492,7 @@ function chooseSeaTransportAction(
     (c) => c.ownerPlayerId === cpuId && c.type === 'fleet' && c.location.kind === 'hex',
   );
   if (myFleets.length === 0) return null;
+  const siegeHoldIds = listSiegeHoldIds(proj, catalog, cpuId);
 
   const cargoByFleet = new Map<CounterId, Counter[]>();
   const fleetsWithAnyArmy = new Set<CounterId>();
@@ -565,7 +594,7 @@ function chooseSeaTransportAction(
 
   // 3. Sail loaded fleets toward enemy port/coastal targets (Rule 22.1)
   for (const fleet of myFleets) {
-    if (fleet.location.kind !== 'hex' || fleet.hasMoved) continue;
+    if (fleet.location.kind !== 'hex' || fleet.hasMoved || siegeHoldIds.has(fleet.id)) continue;
     const cargo = cargoByFleet.get(fleet.id) ?? [];
     if (cargo.length === 0) continue;
     if (!canCounterMoveThisTurn(proj, fleet, cpuId).ok) continue;
@@ -602,7 +631,7 @@ function chooseSeaTransportAction(
 
   // 4. Embark an idle co-located land army onto an empty unmoved fleet when amphibious reach improves
   for (const fleet of myFleets) {
-    if (fleet.location.kind !== 'hex' || fleet.hasMoved) continue;
+    if (fleet.location.kind !== 'hex' || fleet.hasMoved || siegeHoldIds.has(fleet.id)) continue;
     if (!canCounterMoveThisTurn(proj, fleet, cpuId).ok) continue;
     if (fleetsWithAnyArmy.has(fleet.id)) continue;
     const { col: fCol, row: fRow } = fleet.location;
@@ -615,6 +644,7 @@ function chooseSeaTransportAction(
       (c) =>
         c.ownerPlayerId === cpuId &&
         c.type === 'army' &&
+        !siegeHoldIds.has(c.id) &&
         c.location.kind === 'hex' &&
         c.location.col === fCol &&
         c.location.row === fRow &&
@@ -891,8 +921,12 @@ export function chooseCpuAction(
         for (const group of byFaction.values()) {
           if (group.length > bestGroup.length) bestGroup = group;
         }
-        const chosen = [...bestGroup, ...mercs];
         const proj = publicProjectionFromView(view);
+        // Besiegers stay put after a victory unless they are relieving one of our own castles
+        const held = pending.reliefCastleId
+          ? new Set<CounterId>()
+          : listSiegeHoldIds(proj, catalog, view.viewerPlayerId);
+        const chosen = [...bestGroup, ...mercs].filter((c) => !held.has(c.id));
         const canAdvance =
           chosen.length > 0 &&
           canEndMovementAtHex(
