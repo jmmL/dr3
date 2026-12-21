@@ -121,6 +121,8 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     await expect(page.getByTestId('hex-inspector')).toContainText('Port Lork');
     await expect(page.getByTestId('movement-budget-info')).toContainText('7 MP');
 
+    // Keep the monarch at home: losing it on Turn 1 would end the game before Round 2.
+    await page.getByTestId('hex-inspector').getByRole('checkbox', { name: /Hothior Monarch/ }).uncheck();
     const firstReachable = svg.locator('polygon.hex-cell[data-highlighted="true"]').first();
     await expect(firstReachable).toBeVisible();
     await firstReachable.hover();
