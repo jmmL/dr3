@@ -10,7 +10,7 @@ Where `dr3_rules.json` and the printed rulebook differ, the engine follows the r
 | Section | Title | Status | Key Verified Rules & Edge Cases | Primary Vitest Coverage |
 |---|---|---|---|---|
 | 1 | Game | `covered` | 2–6 players, 20-turn limit with no extension, immediate win on eliminating every opponent | `setup.test.ts`, `turns.test.ts`, `rulebook-coverage.test.ts` |
-| 2 | Components | `covered` | 11 Basic identity cards, 20 personalities, 32 Basic diplomacy cards, 14 merc armies, 6 merc fleets, 131 national counters | `setup.test.ts`, `rulebook-coverage.test.ts` |
+| 2 | Components | `covered` | 11 Basic identity cards, 20 personalities, 32 Basic diplomacy cards, 13 merc armies, 2 merc fleets (printed rulebook p. 4), 131 national counters | `setup.test.ts`, `rulebook-coverage.test.ts` |
 | 3 | Setup | `covered` | Basic exclusions, random/chosen kingdoms, starting hexes, inside/outside castle starts | `setup.test.ts`, `rulebook-coverage.test.ts` |
 | 4 | Unit Types | `covered` | Monarch (leader, non-combat), Ambassador (teleport, 2-turn recovery), Regular Army/Fleet, Mercenaries, Castles | `setup.test.ts`, `rulebook-coverage.test.ts` |
 | 5 | Faction Classification | `covered` | Human (`4+` retreat) vs Non-Human (`3+` retreat: Neuth, Ghem, Zorn, Trolls), Mercenaries as Human | `movement-and-combat.test.ts`, `rulebook-coverage.test.ts` |

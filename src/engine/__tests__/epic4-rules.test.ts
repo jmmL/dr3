@@ -941,8 +941,8 @@ describe('Epic 4 — Basic Game Rules Completeness', () => {
       ...shelterState,
       counters: {
         ...shelterState.counters,
-        [mercFleets[2]!.id]: {
-          ...mercFleets[2]!,
+        [mercFleets[0]!.id]: {
+          ...mercFleets[0]!,
           ownerPlayerId: 'p1',
           location: { kind: 'hex', col: freeport.col, row: freeport.row, insideCastle: false },
         },
