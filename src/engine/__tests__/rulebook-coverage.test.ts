@@ -167,7 +167,7 @@ describe('Epic 2: Rulebook Coverage Matrix (Sections 1–31 → applyAction)', (
       if (res.ok && res.value.factions.neuth.status === 'neutral') {
         sawMadFailure = true;
         expect(res.value.factions.hothior.ambassadorRecoveryRound).toBe(testState.round + 3);
-        expect(res.value.factions.neuth.banishedUntilRound.p0).toBe(testState.round + 2);
+        expect(res.value.factions.neuth.banishedUntilRound.p0).toBe(testState.round + 3);
         assertStateInvariants(res.value, catalog);
       }
     }

@@ -17,8 +17,8 @@ import { STATE_SCHEMA_VERSION, createFreshTurnStepState, fail, ok } from '@/engi
 import { createRng, shuffle } from '@/engine/rng';
 import { getHex, hasTerrain, isCastleHex } from '@/engine/map/hex-grid';
 
-export const MERCENARY_ARMY_COUNT = 14;
-export const MERCENARY_FLEET_COUNT = 6;
+export const MERCENARY_ARMY_COUNT = 13; // Printed rulebook p. 4
+export const MERCENARY_FLEET_COUNT = 2; // Printed rulebook p. 4
 export const MERCENARY_ARMY_MP = 5;
 export const MERCENARY_FLEET_MP = 8;
 

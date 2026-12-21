@@ -9,14 +9,13 @@ import type {
   ReferenceCatalog,
 } from '@/engine/types';
 import { fail, ok } from '@/engine/types';
-import { nextInt, roll2d6, rollDie } from '@/engine/rng';
+import { nextInt, roll2d6 } from '@/engine/rng';
 import { getActivePlayerId } from './turns';
 import {
   activateFactionForPlayer,
-  grantDeactivationGraceIfOccupied,
   hasEnemyCombatUnitAtHex,
 } from './diplomacy';
-import { getHex, isCastleHex } from '@/engine/map/hex-grid';
+import { killNonPlayerMonarch } from './succession';
 import { ISLE_OF_FRIGHT_COORD } from '@/engine/map/terrain';
 
 /**
@@ -28,7 +27,7 @@ export const NON_CASTLE_PORT_COORDS: readonly HexCoord[] = [
 ];
 
 /**
- * Rule 20.2.4 & 20.3.3: Fleets are sheltered from Storms if in a friendly non-plundered castle-port
+ * Rule 20.2.4 & 20.3.3: Fleets are sheltered from Storms if in a friendly castle-port, intact or plundered
  * (unlimited capacity) or in a non-castle port (Freeport/Bartertown) when only 1 fleet is present.
  */
 export function isFleetShelteredFromStorm(
@@ -40,7 +39,7 @@ export function isFleetShelteredFromStorm(
   }
   const { col, row } = fleet.location;
   const castle = Object.values(state.castles).find((c) => c.col === col && c.row === row);
-  if (castle && castle.isPort && !castle.plundered && castle.controlledByPlayerId === fleet.ownerPlayerId) {
+  if (castle && castle.isPort && (castle.plundered || castle.controlledByPlayerId === fleet.ownerPlayerId)) {
     return true;
   }
   const isNonCastlePort = NON_CASTLE_PORT_COORDS.some((p) => p.col === col && p.row === row);
@@ -243,34 +242,11 @@ export function rollRandomEvent(
         const pick = nextInt(rng, allies.length);
         rng = pick.rng;
         const victim = allies[pick.value]!;
-        const confRoll = rollDie(rng, 6);
-        rng = confRoll.rng;
         const victimDef = catalog.factions.get(victim.id)!;
-        const gracePlayers = grantDeactivationGraceIfOccupied(
-          nextState,
-          catalog,
-          victim.id,
-          playerId,
-        );
-        nextState = {
-          ...nextState,
-          rng,
-          factions: {
-            ...nextState.factions,
-            [victim.id]: {
-              ...victim,
-              status: 'confused',
-              controllerPlayerId: null,
-              confusionUntilRound: state.round + confRoll.value,
-              deactivationGracePlayerIds: gracePlayers,
-            },
-          },
-          turnState: {
-            ...nextState.turnState,
-            deactivatedFactionIds: [...nextState.turnState.deactivatedFactionIds, victim.id],
-          },
-        };
-        detail = `${victimDef.name}'s monarch died suddenly! Kingdom enters confusion for ${confRoll.value} round(s).`;
+        const death = killNonPlayerMonarch({ ...nextState, rng }, catalog, victim.id);
+        nextState = death.state;
+        rng = nextState.rng;
+        detail = `${victimDef.name}'s monarch died suddenly! Kingdom enters confusion for ${death.confusionTurns} round(s).`;
       }
       break;
     }
@@ -613,9 +589,18 @@ export function resolveEventLoss(
   });
 }
 
+function isOwnIntactCastleHex(state: GameState, playerId: PlayerId, coord: HexCoord): boolean {
+  return Object.values(state.castles).some(
+    (castle) =>
+      castle.col === coord.col &&
+      castle.row === coord.row &&
+      !castle.plundered &&
+      castle.controlledByPlayerId === playerId,
+  );
+}
+
 export function resolveEventReplacement(
   state: GameState,
-  catalog: ReferenceCatalog,
   playerId: PlayerId,
   choice:
     | { readonly kind: 'regular'; readonly counterId: CounterId }
@@ -663,7 +648,6 @@ export function resolveEventReplacement(
       return fail('Selected regular unit is not eligible for replacement.', '8.3.2');
     }
     const c = state.counters[choice.counterId]!;
-    const hexData = getHex(catalog.map, c.startingHex!.col, c.startingHex!.row);
     updatedCounter = {
       ...c,
       ownerPlayerId: playerId,
@@ -671,7 +655,7 @@ export function resolveEventReplacement(
         kind: 'hex',
         col: c.startingHex!.col,
         row: c.startingHex!.row,
-        insideCastle: hexData ? isCastleHex(hexData) : false,
+        insideCastle: isOwnIntactCastleHex(state, playerId, c.startingHex!),
       },
       movementRemaining: c.movementAllowance,
       hasMoved: false,
@@ -697,7 +681,6 @@ export function resolveEventReplacement(
     if (!valid) {
       return fail('Mercenary must be deployed at an unbesieged friendly castle (or port for fleets).', '8.3.4');
     }
-    const hexData = getHex(catalog.map, choice.col, choice.row);
     updatedCounter = {
       ...c,
       ownerPlayerId: playerId,
@@ -705,7 +688,7 @@ export function resolveEventReplacement(
         kind: 'hex',
         col: choice.col,
         row: choice.row,
-        insideCastle: hexData ? isCastleHex(hexData) : false,
+        insideCastle: isOwnIntactCastleHex(state, playerId, choice),
       },
       movementRemaining: c.movementAllowance,
       hasMoved: false,

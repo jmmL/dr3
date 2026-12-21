@@ -229,7 +229,7 @@ export type PendingDecision =
     };
 
 export interface GameOverSummary {
-  readonly reason: 'round_limit_reached' | 'all_players_eliminated';
+  readonly reason: 'round_limit_reached' | 'opponents_eliminated' | 'all_players_eliminated';
   readonly finalRound: number;
   readonly rankings: readonly {
     readonly rank: number;
