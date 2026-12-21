@@ -28,6 +28,7 @@ import {
   placeReturningAmbassador,
   releasePrisonerMonarch,
 } from './diplomacy';
+import { crownNewMonarch, returnCastlesToNeutral } from './succession';
 
 export function getActivePlayerId(state: GameState): PlayerId | null {
   if (state.phase === 'gameover') {
@@ -65,18 +66,70 @@ export function computeFinalRankings(state: GameState): GameOverSummary {
     });
   }
 
+  const survivors = rankings.filter((r) => !r.eliminated);
+  if (survivors.length === 1) {
+    // Rulebook p. 17: eliminating all opponents wins outright, whatever the Victory Points.
+    const winner = survivors[0]!;
+    const others = rankings.filter((r) => r !== winner);
+    return {
+      reason: 'opponents_eliminated',
+      finalRound: state.round,
+      rankings: [
+        { ...winner, rank: 1 },
+        ...others.map((r) => ({
+          ...r,
+          rank: 2 + others.filter((o) => o.victoryPoints > r.victoryPoints).length,
+        })),
+      ],
+      winnerIds: [winner.playerId],
+    };
+  }
+
   const topScore = rankings[0]?.victoryPoints ?? 0;
   const winnerIds = rankings
     .filter((r) => r.victoryPoints === topScore)
     .map((r) => r.playerId);
 
-  const allEliminated = state.playerIds.every((pid) => state.players[pid]!.eliminated);
-
   return {
-    reason: allEliminated ? 'all_players_eliminated' : 'round_limit_reached',
+    reason: survivors.length === 0 ? 'all_players_eliminated' : 'round_limit_reached',
     finalRound: state.round,
     rankings,
     winnerIds,
+  };
+}
+
+/**
+ * Rulebook p. 4 & 17: the game ends as soon as one player has eliminated every other player.
+ * With optional re-entry (Rule 28.2.7), it first waits for the vote on the turn after elimination.
+ */
+export function endGameIfOnePlayerRemains(state: GameState): GameState {
+  if (state.phase !== 'playing') return state;
+  const survivors = state.playerIds.filter((pid) => !state.players[pid]!.eliminated);
+  if (survivors.length !== 1) return state;
+  if (state.options?.allowPlayerReentry) {
+    const voteDue = state.playerIds.some((pid) => state.players[pid]!.eliminatedRound === state.round);
+    const votePending = state.pendingDecisions.some((d) => d.kind === 'player_reentry_vote');
+    if (voteDue || votePending) return state;
+  }
+
+  const winner = state.players[survivors[0]!]!;
+  return {
+    ...state,
+    phase: 'gameover',
+    pendingDecisions: [],
+    gameOver: computeFinalRankings(state),
+    log: [
+      ...state.log,
+      {
+        id: state.nextLogId,
+        round: state.round,
+        playerId: null,
+        stage: 'gameover',
+        message: `${winner.name} has eliminated every opponent and wins the game in Round ${state.round}!`,
+        ruleRef: '29.1',
+      },
+    ],
+    nextLogId: state.nextLogId + 1,
   };
 }
 
@@ -224,6 +277,14 @@ function withdrawDeactivatedFactions(state: GameState, catalog: ReferenceCatalog
 
   let nextState: GameState = changed ? { ...state, counters: nextCounters } : state;
 
+  const leaving = new Set(
+    [...withdrawing].filter((id) => {
+      const status = state.factions[id]?.status;
+      return status !== 'allied' && status !== 'player';
+    }),
+  );
+  nextState = returnCastlesToNeutral(nextState, leaving);
+
   // Rule 28.3.5.2: Release prisoners whose prison castle is lost, plundered, or captor eliminated
   for (const c of Object.values(nextState.counters)) {
     if (c.location.kind !== 'prison') continue;
@@ -313,44 +374,24 @@ function applyTrollRegeneration(state: GameState, nextPlayerId: PlayerId): GameS
  * Rule 28.1.4 & 17.13.9.4: At round start, recover kingdoms whose confusion or Forced Peace duration
  * has elapsed, dealing a fresh face-down personality card if available.
  */
-function recoverConfusedKingdoms(state: GameState, nextRound: number): GameState {
-  let unused = [...state.unusedPersonalityCardIds];
-  const nextFactions = { ...state.factions };
-  let changed = false;
-
+function recoverConfusedKingdoms(
+  state: GameState,
+  catalog: ReferenceCatalog,
+  nextRound: number,
+): GameState {
+  let next = state;
   for (const f of Object.values(state.factions)) {
-    const confusionDone =
-      f.status === 'confused' && f.confusionUntilRound !== null && nextRound >= f.confusionUntilRound;
-    const forcedPeaceDone =
-      f.status === 'neutral' &&
-      f.forcedPeaceUntilRound !== undefined &&
-      f.forcedPeaceUntilRound !== null &&
-      nextRound >= f.forcedPeaceUntilRound;
-
-    if (confusionDone || forcedPeaceDone) {
-      changed = true;
-      const newPersonality = unused.length > 0 ? unused[0]! : f.personalityCardId;
-      if (unused.length > 0) {
-        unused = unused.slice(1);
-      }
-      nextFactions[f.id] = {
-        ...f,
-        status: 'neutral',
-        controllerPlayerId: null,
-        confusionUntilRound: null,
-        forcedPeaceUntilRound: null,
-        personalityCardId: newPersonality,
-        personalityRevealed: false,
+    if (f.status === 'confused' && f.confusionUntilRound !== null && nextRound >= f.confusionUntilRound) {
+      next = crownNewMonarch(next, catalog, f.id);
+    } else if (f.forcedPeaceUntilRound && nextRound >= f.forcedPeaceUntilRound) {
+      // Rule 17.13.9.4: the same monarch, with the same personality, returns to the neutral pool.
+      next = {
+        ...next,
+        factions: { ...next.factions, [f.id]: { ...next.factions[f.id]!, forcedPeaceUntilRound: null } },
       };
     }
   }
-
-  if (!changed) return state;
-  return {
-    ...state,
-    factions: nextFactions,
-    unusedPersonalityCardIds: unused,
-  };
+  return next;
 }
 
 function reconcileAmbassadorAtTurnStart(
@@ -576,7 +617,7 @@ export function endPlayerTurn(
 
   // Start next round with fresh randomizer chit draw (Rule 7.1, 7.3)
   const nextRound = cleaned.round + 1;
-  const recovered = recoverConfusedKingdoms(cleaned, nextRound);
+  const recovered = recoverConfusedKingdoms(cleaned, catalog, nextRound);
   const orderDraw = shuffle(recovered.rng, eligiblePlayers);
   const firstPlayerId = orderDraw.value[0]!;
   const nextCounters = resetPlayerCountersForTurn(recovered.counters, firstPlayerId);

@@ -868,7 +868,7 @@ describe('Epic 3 — Combat Completeness, Retreats, Leader Movement & Diplomacy 
     const assnWinRng = findRngForRetreatPredicate(
       assnState,
       assnAct,
-      (next) => next.factions.muetar.status === 'neutral',
+      (next) => next.factions.muetar.status === 'confused',
     );
     const assnDone = runCheckedAction({ ...assnState, rng: assnWinRng }, assnAct);
     expect(assnDone.factions.muetar.deactivationGracePlayerIds).toContain('p1');

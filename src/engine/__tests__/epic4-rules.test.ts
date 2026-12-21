@@ -783,7 +783,8 @@ describe('Epic 4 — Basic Game Rules Completeness', () => {
     });
     expect(afterExecuteChoice.counters[alliedMonarch.id]!.location).toEqual({ kind: 'eliminated' });
     expect(afterExecuteChoice.factions[alliedFaction]!.status).toBe('confused');
-    expect(afterExecuteChoice.factions.neuth!.diplomaticPenalties.p0).toBe(1);
+    expect(afterExecuteChoice.factions[alliedFaction]!.diplomaticPenalties.p0).toBe(1);
+    expect(afterExecuteChoice.factions.neuth!.diplomaticPenalties.p0 ?? 0).toBe(0);
 
     // 2. Plundering a prison castle automatically releases prisoner (Rule 28.3.5.1)
     const alliedCastle = Object.values(base.castles).find((c) => c.originalFactionId === alliedFaction)!;
@@ -895,7 +896,8 @@ describe('Epic 4 — Basic Game Rules Completeness', () => {
       monarchId: alliedMonarch.id,
     });
     expect(afterExec.players.p0!.victoryPoints).toBe(vpBeforeExec);
-    expect(afterExec.factions.neuth!.diplomaticPenalties.p0).toBe(1);
+    expect(afterExec.factions[alliedFaction]!.diplomaticPenalties.p0).toBe(1);
+    expect(afterExec.factions.neuth!.diplomaticPenalties.p0 ?? 0).toBe(0);
     expect(afterExec.counters[alliedMonarch.id]!.location).toEqual({ kind: 'eliminated' });
 
     void attemptForcedPeace;
