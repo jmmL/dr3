@@ -4,6 +4,17 @@ Browser-based single-player implementation of **Divine Right (3rd Edition — Ba
 
 Live deployment: https://jmml.github.io/dr3/
 
+## Fan Project & Credits
+
+DR3 is an unofficial, non-commercial fan project, made out of love for *Divine Right* and the world of Minaria. All credit for the game belongs to the people who created it:
+
+- **Game:** *Divine Right*, designed by Glenn Rahman and Kenneth Rahman. The 3rd Edition (2024) is published by [Pungo Games](https://www.worthingtonpublishing.com/pungo-games).
+- **Map art:** the beautiful map of Minaria is by **Barry Beadman**, with Kenneth Rahman, David C. Sutherland III and David A. Trampier also credited as artists.
+
+Thank you all for such a wonderful game. If you enjoy playing here, please consider buying the board game and supporting its creators.
+
+*Divine Right*, its artwork and its text belong to their respective owners, and nothing in this repository grants a licence to reuse them. This project isn't affiliated with or endorsed by the creators or publisher. If you are one of them and would like anything changed or removed, please [open an issue](https://github.com/jmmL/dr3/issues) and we'll gladly help.
+
 ## Quick Start
 
 ```bash
