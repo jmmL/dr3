@@ -13,11 +13,11 @@ import type {
 import { hexKey } from '@/engine/types';
 import { getLegalActions } from '@/engine/legal';
 import { getPlayerView } from '@/engine/view';
-import { getHex, getNeighborCoords, hasTerrain, hexDistance } from '@/engine/map/hex-grid';
+import { getHex, getNeighborCoords, hasTerrain, hexDistance, isAdjacent } from '@/engine/map/hex-grid';
 import { canEndMovementAtHex, findReachableHexes } from '@/engine/map/pathfinding';
 import { canCounterMoveThisTurn, violatesParanoidRestriction } from '@/engine/rules/movement';
 import {
-  findUnassignedMandatoryAttackers,
+  findUnassignedMandatoryAttackers, listCombinedTargets,
   getOutsideEnemyCombatUnits,
   isCounterEligibleToAttack,
 } from '@/engine/rules/combat';
@@ -673,7 +673,7 @@ function chooseSeaTransportAction(
   return null;
 }
 
-function chooseCombatDeclaration(
+export function chooseCombatDeclaration(
   view: PlayerView,
   catalog: ReferenceCatalog,
 ): GameAction | null {
@@ -785,12 +785,38 @@ function chooseCombatDeclaration(
     }
   }
 
+  // Also weigh attacking two adjacent stacks as one.
+  let bestPair: readonly HexCoord[] = [];
+  for (const list of eligibleAttackersByHex.values()) {
+    for (const [first, second] of listCombinedTargets(proj, catalog, cpuId, list.map((c) => c.id))) {
+      const pool = gatherAdjacentAttackers(first, getHex(catalog.map, first.col, first.row)!).filter(
+        (c) =>
+          c.location.kind === 'hex' &&
+          isAdjacent(c.location, second) &&
+          canUnitCrossHexsideForCombat(
+            catalog.map,
+            proj,
+            c.type,
+            getHex(catalog.map, c.location.col, c.location.row)!,
+            getHex(catalog.map, second.col, second.row)!,
+            cpuId,
+          ),
+      );
+      const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, first, pool, false, [second]);
+      if (scored && (!bestDecl || scored.score > bestDecl.score)) {
+        bestDecl = { attackerCounterIds: scored.attackerIds, targetHex: first, score: scored.score };
+        bestPair = [second];
+      }
+    }
+  }
+
   if (!bestDecl) return null;
   return {
     type: 'declareAttack',
     playerId: cpuId,
     attackerCounterIds: bestDecl.attackerCounterIds,
     targetHex: bestDecl.targetHex,
+    ...(bestPair.length > 0 ? { additionalTargetHexes: bestPair } : {}),
   };
 }
 
@@ -1076,6 +1102,8 @@ export function chooseCpuAction(
     }
 
     case 'combat': {
+      const siegeNow = legalActions.find((a) => a.type === 'declareSiege');
+      if (siegeNow) return siegeNow;
       if (!view.turnState.declarationsClosed) {
         const decl = chooseCombatDeclaration(view, catalog);
         if (decl) return decl;

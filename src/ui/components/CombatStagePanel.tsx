@@ -1,5 +1,6 @@
 import React from 'react';
 import type {
+  DeclaredAttack,
   CounterId,
   GameAction,
   PlayerId,
@@ -10,6 +11,8 @@ import { parseHexKey } from '@/engine/types';
 import {
   type CombatMathBreakdown,
   computeCombatMath,
+  getAttackTargetHexes,
+  listCombinedTargets,
   findUnassignedMandatoryAttackers,
   getOutsideEnemyCombatUnits,
 } from '@/engine/rules/combat';
@@ -22,7 +25,14 @@ interface CombatStagePanelProps {
   readonly selectedCounterIds: readonly CounterId[];
   readonly hoveredHexKey: string | null;
   readonly attackableHexKeys: ReadonlySet<string>;
+  readonly eligibleSiegeCastles: readonly string[];
   readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
+}
+
+function targetLabel(attack: DeclaredAttack): string {
+  return getAttackTargetHexes(attack)
+    .map((h) => formatHexLabel(h.col, h.row))
+    .join(' and ');
 }
 
 function fmtMod(n: number): string {
@@ -44,7 +54,7 @@ const CombatMathBox: React.FC<{
         Defender Strength{math.mountainPassDoubled ? ' (2× Mountain Pass)' : ''}
       </span>
       <span className="num">
-        {math.mountainPassDoubled
+        {math.effectiveDefenderStrength === math.defenderUnitCount * 2
           ? `${math.defenderUnitCount}×2 = ${math.effectiveDefenderStrength}`
           : math.effectiveDefenderStrength}
       </span>
@@ -92,6 +102,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
   selectedCounterIds,
   hoveredHexKey,
   attackableHexKeys,
+  eligibleSiegeCastles,
   onDispatch,
 }) => {
   const declared = view.turnState.declaredAttacks;
@@ -120,6 +131,10 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
           hoverDefenders[0]!.ownerPlayerId!,
         )
       : null;
+  const combinedTargets =
+    !view.turnState.declarationsClosed && selectedCounterIds.length > 0
+      ? listCombinedTargets(view, catalog, humanPlayerId, selectedCounterIds)
+      : [];
   const latestCombatLog = [...view.log]
     .reverse()
     .find(
@@ -143,6 +158,48 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
               math={hoverCombatMath}
             />
           )}
+          {combinedTargets.map(([first, second]) => {
+            const label = `${formatHexLabel(first.col, first.row)} and ${formatHexLabel(second.col, second.row)}`;
+            const defender = getOutsideEnemyCombatUnits(view, humanPlayerId, first)[0]!.ownerPlayerId!;
+            const m = computeCombatMath(view, catalog, selectedCounterIds, first, defender, [second]);
+            return (
+              <div key={label} className="action-stack" style={{ marginBottom: '0.5rem' }}>
+                {m && <CombatMathBox title={`Both stacks · ${label}`} math={m} />}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  data-testid="attack-both-btn"
+                  onClick={() =>
+                    onDispatch(
+                      {
+                        type: 'declareAttack',
+                        playerId: humanPlayerId,
+                        attackerCounterIds: selectedCounterIds,
+                        targetHex: first,
+                        additionalTargetHexes: [second],
+                      },
+                      true,
+                    )
+                  }
+                >
+                  Attack both at once: {label}
+                </button>
+              </div>
+            );
+          })}
+          {eligibleSiegeCastles.map((cid) => (
+            <button
+              key={cid}
+              type="button"
+              className="btn-secondary"
+              style={{ marginBottom: '0.5rem' }}
+              onClick={() =>
+                onDispatch({ type: 'declareSiege', playerId: humanPlayerId, castleId: cid }, false)
+              }
+            >
+              Declare Siege on {view.castles[cid]?.name ?? cid}
+            </button>
+          ))}
           {declared.length > 0 && (
             <div className="action-stack" style={{ marginBottom: '0.5rem' }}>
               {declared.map((atk) => {
@@ -152,11 +209,12 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
                   atk.attackerCounterIds,
                   atk.targetHex,
                   atk.defenderPlayerId,
+                  atk.additionalTargetHexes,
                 );
                 return m ? (
                   <CombatMathBox
                     key={atk.id}
-                    title={`Declared · ${formatHexLabel(atk.targetHex.col, atk.targetHex.row)}`}
+                    title={`Declared · ${targetLabel(atk)}`}
                     math={m}
                   />
                 ) : null;
@@ -202,12 +260,13 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
               atk.attackerCounterIds,
               atk.targetHex,
               atk.defenderPlayerId,
+              atk.additionalTargetHexes,
             );
             return (
               <div key={atk.id} className="action-stack">
                 {m && (
                   <CombatMathBox
-                    title={`Odds · ${formatHexLabel(atk.targetHex.col, atk.targetHex.row)}`}
+                    title={`Odds · ${targetLabel(atk)}`}
                     math={m}
                   />
                 )}
@@ -222,7 +281,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
                     )
                   }
                 >
-                  Resolve Battle at {formatHexLabel(atk.targetHex.col, atk.targetHex.row)}
+                  Resolve Battle at {targetLabel(atk)}
                 </button>
               </div>
             );

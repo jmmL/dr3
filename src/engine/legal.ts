@@ -322,6 +322,17 @@ export function getLegalActions(
       } else {
         actions.push({ type: 'endPlayerTurn', playerId });
       }
+      // A siege may be declared as soon as it qualifies, e.g. once retreated units count again.
+      for (const castle of Object.values(state.castles)) {
+        if (
+          !castle.plundered &&
+          castle.controlledByPlayerId !== playerId &&
+          !state.activeSieges[castle.id] &&
+          evaluateSiegeRequirements(state, catalog, playerId, castle.id).ok
+        ) {
+          actions.push({ type: 'declareSiege', playerId, castleId: castle.id });
+        }
+      }
       return actions;
     }
   }

@@ -401,7 +401,10 @@ export function validateActionTransition(
           }
           if (
             c.type === 'monarch' &&
-            (nextC.location.kind === 'eliminated' || nextC.location.kind === 'prison')
+            (nextC.location.kind === 'eliminated' ||
+              nextC.location.kind === 'prison' ||
+              // Its capture put the owner out of the game, which clears their pieces from the map.
+              (nextC.location.kind === 'reserve' && nextState.players[action.playerId]?.eliminated))
           ) {
             // Lone monarch killed or captured during passage fate roll (Rule 26.5)
             continue;
@@ -425,17 +428,19 @@ export function validateActionTransition(
       }
     }
   } else if (action.type === 'declareAttack') {
-    const targetHex = getHex(catalog.map, action.targetHex.col, action.targetHex.row);
-    if (!targetHex) {
-      errors.push(`declareAttack targeted invalid hex (${action.targetHex.col},${action.targetHex.row}).`);
-    } else {
+    for (const coord of [action.targetHex, ...(action.additionalTargetHexes ?? [])]) {
+      const targetHex = getHex(catalog.map, coord.col, coord.row);
+      if (!targetHex) {
+        errors.push(`declareAttack targeted invalid hex (${coord.col},${coord.row}).`);
+        continue;
+      }
       for (const cid of action.attackerCounterIds) {
         const c = prevState.counters[cid];
         if (!c || c.location.kind !== 'hex') continue;
         const fromHex = getHex(catalog.map, c.location.col, c.location.row);
         if (
           !fromHex ||
-          !isAdjacent(c.location, action.targetHex) ||
+          !isAdjacent(c.location, coord) ||
           !canUnitCrossHexsideForCombat(catalog.map, prevState, c.type, fromHex, targetHex, action.playerId)
         ) {
           errors.push(`Attacker ${cid} declared illegal cross-boundary or non-adjacent attack.`);

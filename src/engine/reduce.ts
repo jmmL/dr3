@@ -103,6 +103,7 @@ function applyActionCore(
         action.playerId,
         action.attackerCounterIds,
         action.targetHex,
+        action.additionalTargetHexes,
       );
     case 'closeAttackDeclarations':
       return closeAttackDeclarations(state, catalog, action.playerId);

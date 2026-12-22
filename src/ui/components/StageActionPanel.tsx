@@ -347,6 +347,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
       selectedCounterIds={selectedCounterIds}
       hoveredHexKey={hoveredHexKey}
       attackableHexKeys={attackableHexKeys}
+      eligibleSiegeCastles={eligibleSiegeCastles}
       onDispatch={onDispatch}
     />
   );

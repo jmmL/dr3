@@ -5,7 +5,7 @@ Section-by-section verification map linking Sections 1–31 of `docs/refs/dr3_ru
 Status legend:
 - `covered` — Basic Game rules and primary edge cases exercised through `applyAction` / `createInitialGameState`.
 
-Where `dr3_rules.json` and the printed rulebook differ, the engine follows the rulebook (see `rulebook-gaps.test.ts`). `covered` is not proof of completeness: multi-hex attacks, Bad Omens across all players' kingdoms, and some siege-counting rules are known gaps.
+Where `dr3_rules.json` and the printed rulebook differ, the engine follows the rulebook (see `rulebook-gaps.test.ts` and `multi-hex-and-siege-gaps.test.ts`). `covered` is not proof of completeness.
 
 | Section | Title | Status | Key Verified Rules & Edge Cases | Primary Vitest Coverage |
 |---|---|---|---|---|

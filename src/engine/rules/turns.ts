@@ -505,6 +505,16 @@ export function advanceStage(
   let baseState = state;
   if (state.stage === 'movement') {
     baseState = evaluateExpiredDeactivationGracePeriods(baseState, catalog, playerId);
+    // Retreated units count in sieges again once their owner's movement step is over (p. 9).
+    baseState = {
+      ...baseState,
+      counters: Object.fromEntries(
+        Object.entries(baseState.counters).map(([id, c]) => [
+          id,
+          c.ownerPlayerId === playerId && c.heldFromSiege ? { ...c, heldFromSiege: false } : c,
+        ]),
+      ),
+    };
   }
 
   const nextStage: TurnStage = TURN_STAGES[currentIdx + 1]!;
