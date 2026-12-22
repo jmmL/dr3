@@ -85,3 +85,25 @@ describe('friendly CPU', () => {
     expect(declare('friendly')).toBeNull();
   });
 });
+
+describe('mandatory attacks', () => {
+  it('has a leftover attacker join the attack already declared on its only target', () => {
+    const state = ambush('aggressive');
+    const first = applyAction(
+      state,
+      {
+        type: 'declareAttack',
+        playerId: 'p0',
+        attackerCounterIds: ['port_lork_unit#1'],
+        targetHex: { col: 7, row: 14 },
+      },
+      catalog,
+    );
+    if (!first.ok) throw new Error(first.reason);
+
+    const next = chooseCombatDeclaration(getPlayerView(first.value, 'p0'), catalog);
+    expect(next).toMatchObject({ type: 'declareAttack', targetHex: { col: 7, row: 14 } });
+    const joined = applyAction(first.value, next!, catalog);
+    expect(joined.ok).toBe(true);
+  });
+});
