@@ -92,7 +92,6 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
     friendlyPortHexes,
     friendlyCastleHexes,
   ]);
-
   const unitLabel = (cid: CounterId) => {
     const unit = view.counters[cid]!;
     const place = describeUnitPlace(catalog, view.counters, unit);
