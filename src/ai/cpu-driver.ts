@@ -35,6 +35,7 @@ import {
   scoreMultiHexAttack,
 } from './cpu-tactics';
 import { chooseEncirclementMove, listSiegeHoldIds } from './cpu-siege';
+import { getCpuProfile, listHostilePlayerIds } from './cpu-archetypes';
 
 function minHexDistance(from: HexCoord, targets: readonly HexCoord[]): number {
   let best = Infinity;
@@ -63,6 +64,7 @@ function publicProjectionFromView(view: PlayerView): GameState {
       eliminated: p.eliminated,
       usedAssassination: p.usedAssassination,
       duelledPlayerIds: p.duelledPlayerIds,
+      ...(p.archetype ? { archetype: p.archetype } : {}),
     };
   }
   return {
@@ -105,17 +107,28 @@ function chooseDiplomacyAction(
     return legalActions.find((a) => a.type === 'skipDiplomacy') ?? legalActions[0]!;
   }
 
+  const archetype = view.players[cpuId]?.archetype;
+  const hostile = listHostilePlayerIds(view, catalog, cpuId);
+  const homeCapital = catalog.factions.get(view.players[cpuId]!.homeFactionId)!.capitalCoord;
   const enemyCapitals = view.playerIds
     .filter((pid) => pid !== cpuId && !view.players[pid]!.eliminated)
     .map((pid) => catalog.factions.get(view.players[pid]!.homeFactionId)!.capitalCoord);
 
-  let bestAction: GameAction = attempts[0]!;
+  let bestAction: GameAction | null = null;
   let bestScore = -Infinity;
 
   for (const act of attempts) {
     if (!act.targetFactionId) continue;
     const fState = view.factions[act.targetFactionId]!;
     const fDef = catalog.factions.get(act.targetFactionId)!;
+    // A friendly ruler does not meddle with the allies of players it is at peace with.
+    if (
+      archetype === 'friendly' &&
+      act.fn === 'deactivate' &&
+      !(fState.controllerPlayerId && hostile.has(fState.controllerPlayerId))
+    ) {
+      continue;
+    }
     const card = act.cardId ? catalog.diplomacyById.get(act.cardId) : undefined;
     const revealedPid = fState.personalityCardId; // null unless already revealed!
 
@@ -141,8 +154,11 @@ function chooseDiplomacyAction(
 
     let score = totalUnits * 3 - minDistToEnemy * 0.6;
     if (act.fn === 'deactivate') {
-      score += 6; // Swinging an enemy ally is valuable
+      score += archetype === 'aggressive' ? 16 : 6; // Swinging an enemy ally is valuable
     }
+
+    // A timid ruler wants friends on its own doorstep.
+    if (archetype === 'timid') score -= hexDistance(fDef.capitalCoord, homeCapital) * 1.4;
 
     const penalty = fState.diplomaticPenalties[cpuId] ?? 0;
     score -= penalty * 5;
@@ -184,7 +200,40 @@ function chooseDiplomacyAction(
     }
   }
 
-  return bestAction;
+  return bestAction ?? legalActions.find((a) => a.type === 'skipDiplomacy') ?? attempts[0]!;
+}
+
+function listEnemyStacks(view: PlayerView, cpuId: PlayerId): Array<HexCoord & { size: number }> {
+  const stacks = new Map<string, HexCoord & { size: number }>();
+  for (const c of Object.values(view.counters)) {
+    if (c.location.kind !== 'hex' || c.location.insideCastle) continue;
+    if (c.ownerPlayerId === null || c.ownerPlayerId === cpuId) continue;
+    if (c.type !== 'army' && c.type !== 'fleet') continue;
+    const { col, row } = c.location;
+    const stack = stacks.get(hexKey(col, row)) ?? { col, row, size: 0 };
+    stack.size += 1;
+    stacks.set(hexKey(col, row), stack);
+  }
+  return [...stacks.values()];
+}
+
+/** Castles whose armies stay at home: every royal castle, or only those with an enemy close by. */
+function listGarrisonKeys(
+  view: PlayerView,
+  catalog: ReferenceCatalog,
+  cpuId: PlayerId,
+): ReadonlySet<string> {
+  const { garrison } = getCpuProfile(view, cpuId);
+  const keys = new Set<string>();
+  if (garrison === 'none') return keys;
+  const enemies = listEnemyStacks(view, cpuId);
+  const hostile = listHostilePlayerIds(view, catalog, cpuId);
+  for (const castle of Object.values(view.castles)) {
+    if (castle.controlledByPlayerId !== cpuId || castle.plundered || !castle.isRoyal) continue;
+    const threatened = enemies.some((e) => hexDistance(castle, e) <= 4);
+    if (hostile.size > 0 && (garrison === 'always' || threatened)) keys.add(hexKey(castle.col, castle.row));
+  }
+  return keys;
 }
 
 function chooseMovementAction(
@@ -269,13 +318,16 @@ function chooseMovementAction(
     }
   }
 
+  const profile = getCpuProfile(view, cpuId);
+  const hostile = listHostilePlayerIds(view, catalog, cpuId);
+
   // Identify primary strategic targets: enemy combat units outside castles, then enemy castles
   const enemyTargets: HexCoord[] = [];
   for (const c of Object.values(view.counters)) {
     if (
       c.location.kind === 'hex' &&
       c.ownerPlayerId !== null &&
-      c.ownerPlayerId !== cpuId &&
+      hostile.has(c.ownerPlayerId) &&
       (c.type === 'army' || c.type === 'fleet') &&
       !c.location.insideCastle
     ) {
@@ -283,11 +335,16 @@ function chooseMovementAction(
     }
   }
   for (const castle of Object.values(view.castles)) {
-    if (castle.controlledByPlayerId !== null && castle.controlledByPlayerId !== cpuId) {
+    if (castle.controlledByPlayerId !== null && hostile.has(castle.controlledByPlayerId)) {
       enemyTargets.push({ col: castle.col, row: castle.row });
     }
   }
-  if (enemyTargets.length === 0) return null;
+  // With no quarrel to pursue, armies drift home.
+  const atPeace = enemyTargets.length === 0;
+  if (atPeace) {
+    if (!profile.peaceful) return null;
+    enemyTargets.push(catalog.factions.get(view.players[cpuId]!.homeFactionId)!.capitalCoord);
+  }
 
   const siegeHoldIds = listSiegeHoldIds(proj, catalog, cpuId);
 
@@ -306,7 +363,7 @@ function chooseMovementAction(
     );
     if (escortsThreatenedMonarch || mustLeaveKingdom) unavailableIds.add(c.id);
   }
-  const encircle = chooseEncirclementMove(proj, catalog, cpuId, unavailableIds);
+  const encircle = chooseEncirclementMove(proj, catalog, cpuId, unavailableIds, hostile);
   if (encircle) {
     return {
       type: 'moveCounters',
@@ -316,7 +373,9 @@ function chooseMovementAction(
     };
   }
 
-  const siegePlan = buildCastleSiegePlan(view, proj, catalog, cpuId);
+  const siegePlan = buildCastleSiegePlan(view, proj, catalog, cpuId, hostile);
+  const enemyStacks = listEnemyStacks(view, cpuId);
+  const garrisonKeys = listGarrisonKeys(view, catalog, cpuId);
 
   // Group unmoved, movable CPU counters by hex & type (land vs fleet)
   const stacksByKey = new Map<string, Counter[]>();
@@ -346,6 +405,7 @@ function chooseMovementAction(
     const isMonarchOnly = stack.length === 1 && stack[0]!.type === 'monarch';
     // Don't wander a lone monarch into danger
     if (isMonarchOnly) continue;
+    if (garrisonKeys.has(hexKey(origin.col, origin.row))) continue;
 
     // Split by same non-mercenary kingdom if multiple kingdoms somehow share a hex
     const firstNonMerc = stack.find((c) => !c.isMercenary && c.factionId !== 'mercenary');
@@ -416,6 +476,10 @@ function chooseMovementAction(
       }
 
       if (progress <= 0 && !evacuatesGrace && siegeBonus === 0) continue;
+      // Small bands stay put rather than march off alone.
+      if (!evacuatesGrace && !isFleetStack && movingGroup.length < profile.minMarchSize) {
+        if (siegeBonus === 0 && !atPeace) continue;
+      }
 
       let score = progress * 10 + movingGroup.length * 1.5 + (evacuatesGrace ? 18 : 0) + siegeBonus;
 
@@ -431,7 +495,14 @@ function chooseMovementAction(
         }
       }
       if (violatesNeutral) {
-        score -= 22;
+        score -= profile.neutralPenalty;
+      }
+
+      if (
+        profile.dangerPenalty > 0 &&
+        enemyStacks.some((e) => e.size > movingGroup.length && hexDistance(dest, e) <= 1)
+      ) {
+        score -= profile.dangerPenalty;
       }
 
       // Bonus for defensive terrain when approaching enemies
@@ -541,9 +612,10 @@ function chooseSeaTransportAction(
     }
   }
 
+  const hostile = listHostilePlayerIds(view, catalog, cpuId);
   const enemyTargets: HexCoord[] = [];
   for (const castle of Object.values(view.castles)) {
-    if (castle.controlledByPlayerId !== null && castle.controlledByPlayerId !== cpuId) {
+    if (castle.controlledByPlayerId !== null && hostile.has(castle.controlledByPlayerId)) {
       enemyTargets.push({ col: castle.col, row: castle.row });
     }
   }
@@ -551,7 +623,7 @@ function chooseSeaTransportAction(
     if (
       c.location.kind === 'hex' &&
       c.ownerPlayerId !== null &&
-      c.ownerPlayerId !== cpuId &&
+      hostile.has(c.ownerPlayerId) &&
       (c.type === 'army' || c.type === 'fleet') &&
       !c.location.insideCastle
     ) {
@@ -681,9 +753,14 @@ export function chooseCombatDeclaration(
   if (view.turnState.declarationsClosed) return null;
   const proj = publicProjectionFromView(view);
 
+  const profile = getCpuProfile(view, cpuId);
+  const hostile = listHostilePlayerIds(view, catalog, cpuId);
+
   // Find candidate enemy hexes containing outside enemy combat units not yet attacked this turn,
   // and pre-index eligible CPU attackers by hex once so adjacent lookup is O(6) per target.
   const enemyHexCoords = new Map<string, HexCoord>();
+  // Stacks of players it is at peace with: only ever attacked when the rules force it.
+  const peaceHexCoords = new Map<string, HexCoord>();
   const eligibleAttackersByHex = new Map<string, Counter[]>();
   for (const c of Object.values(view.counters)) {
     if (c.location.kind !== 'hex' || c.ownerPlayerId === null) continue;
@@ -699,11 +776,12 @@ export function chooseCombatDeclaration(
     if (!c.location.insideCastle && (c.type === 'army' || c.type === 'fleet')) {
       const k = hexKey(c.location.col, c.location.row);
       if (!view.turnState.attackedHexKeys.includes(k)) {
-        enemyHexCoords.set(k, { col: c.location.col, row: c.location.row });
+        const wanted = hostile.has(c.ownerPlayerId) ? enemyHexCoords : peaceHexCoords;
+        wanted.set(k, { col: c.location.col, row: c.location.row });
       }
     }
   }
-  if (enemyHexCoords.size === 0 || eligibleAttackersByHex.size === 0) return null;
+  if (eligibleAttackersByHex.size === 0) return null;
 
   const gatherAdjacentAttackers = (targetHex: HexCoord, targetHexData: NonNullable<ReturnType<typeof getHex>>): Counter[] => {
     const attackers: Counter[] = [];
@@ -726,7 +804,7 @@ export function chooseCombatDeclaration(
   if (mandatoryUnassigned.length > 0) {
     let mandatoryDecl: { attackerCounterIds: readonly CounterId[]; targetHex: HexCoord; score: number } | null =
       null;
-    for (const targetHex of enemyHexCoords.values()) {
+    for (const targetHex of [...enemyHexCoords.values(), ...peaceHexCoords.values()]) {
       const targetHexData = getHex(catalog.map, targetHex.col, targetHex.row);
       if (!targetHexData) continue;
       const defenders = getOutsideEnemyCombatUnits(proj, cpuId, targetHex);
@@ -761,6 +839,40 @@ export function chooseCombatDeclaration(
         targetHex: mandatoryDecl.targetHex,
       };
     }
+    // No fresh target is in reach, so the leftover units join an attack already declared.
+    for (const attack of view.turnState.declaredAttacks) {
+      if (attack.attackerPlayerId !== cpuId || attack.resolved) continue;
+      const targets = [attack.targetHex, ...(attack.additionalTargetHexes ?? [])];
+      const joiners = mandatoryUnassigned.filter(
+        (c) =>
+          c.location.kind === 'hex' &&
+          targets.every((t) => {
+            const from = c.location as HexCoord;
+            return (
+              isAdjacent(from, t) &&
+              canUnitCrossHexsideForCombat(
+                catalog.map,
+                proj,
+                c.type,
+                getHex(catalog.map, from.col, from.row)!,
+                getHex(catalog.map, t.col, t.row)!,
+                cpuId,
+              )
+            );
+          }),
+      );
+      if (joiners.length > 0) {
+        return {
+          type: 'declareAttack',
+          playerId: cpuId,
+          attackerCounterIds: joiners.map((c) => c.id),
+          targetHex: attack.targetHex,
+          ...(attack.additionalTargetHexes
+            ? { additionalTargetHexes: attack.additionalTargetHexes }
+            : {}),
+        };
+      }
+    }
   }
 
   let bestDecl: { attackerCounterIds: readonly CounterId[]; targetHex: HexCoord; score: number } | null =
@@ -775,7 +887,7 @@ export function chooseCombatDeclaration(
 
     const attackers = gatherAdjacentAttackers(targetHex, targetHexData);
 
-    const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, targetHex, attackers, false);
+    const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, targetHex, attackers, false, [], profile.minAttackMod);
     if (scored && (!bestDecl || scored.score > bestDecl.score)) {
       bestDecl = {
         attackerCounterIds: scored.attackerIds,
@@ -789,6 +901,8 @@ export function chooseCombatDeclaration(
   let bestPair: readonly HexCoord[] = [];
   for (const list of eligibleAttackersByHex.values()) {
     for (const [first, second] of listCombinedTargets(proj, catalog, cpuId, list.map((c) => c.id))) {
+      if (!enemyHexCoords.has(hexKey(first.col, first.row))) continue;
+      if (!enemyHexCoords.has(hexKey(second.col, second.row))) continue;
       const pool = gatherAdjacentAttackers(first, getHex(catalog.map, first.col, first.row)!).filter(
         (c) =>
           c.location.kind === 'hex' &&
@@ -802,7 +916,7 @@ export function chooseCombatDeclaration(
             cpuId,
           ),
       );
-      const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, first, pool, false, [second]);
+      const scored = scoreMultiHexAttack(view, proj, catalog, cpuId, first, pool, false, [second], profile.minAttackMod);
       if (scored && (!bestDecl || scored.score > bestDecl.score)) {
         bestDecl = { attackerCounterIds: scored.attackerIds, targetHex: first, score: scored.score };
         bestPair = [second];
@@ -890,7 +1004,7 @@ export function chooseCpuAction(
 
         // Retreat if outnumbered or monarch is exposed to equal/larger force
         if (
-          (attCount > defCount ||
+          (attCount >= defCount * getCpuProfile(view, view.viewerPlayerId).retreatRatio ||
             (hasHomeMonarch && attCount >= Math.max(1, defCount - 1)) ||
             (hasMonarch && attCount >= defCount)) &&
           pending.legalDestinations.length > 0
@@ -1045,6 +1159,13 @@ export function chooseCpuAction(
     }
   }
 
+  const hostile = listHostilePlayerIds(view, catalog, view.viewerPlayerId);
+  const wantsSiege = (a: GameAction): boolean => {
+    if (a.type !== 'declareSiege') return false;
+    const owner = view.castles[a.castleId]?.controlledByPlayerId;
+    return !owner || hostile.has(owner);
+  };
+
   switch (view.stage) {
     case 'rollEvents':
     case 'drawCard':
@@ -1072,7 +1193,8 @@ export function chooseCpuAction(
           view.activeSieges[a.castleId]?.besiegerPlayerId ?? '',
           a.castleId,
         );
-        return insideCount >= 2 && insideCount >= check.besiegingCounterIds.length;
+        const { sortieRatio } = getCpuProfile(view, view.viewerPlayerId);
+        return insideCount >= 2 && insideCount * sortieRatio >= check.besiegingCounterIds.length;
       });
       if (sortieAct) return sortieAct;
       return legalActions.find((a) => a.type === 'advanceStage') ?? legalActions[0] ?? null;
@@ -1089,7 +1211,7 @@ export function chooseCpuAction(
 
     case 'movement': {
       // Declare any newly valid siege first
-      const siegeAction = legalActions.find((a) => a.type === 'declareSiege');
+      const siegeAction = legalActions.find(wantsSiege);
       if (siegeAction) return siegeAction;
 
       const seaAction = chooseSeaTransportAction(view, catalog);
@@ -1102,13 +1224,14 @@ export function chooseCpuAction(
     }
 
     case 'combat': {
-      const siegeNow = legalActions.find((a) => a.type === 'declareSiege');
+      const siegeNow = legalActions.find(wantsSiege);
       if (siegeNow) return siegeNow;
       if (!view.turnState.declarationsClosed) {
         const decl = chooseCombatDeclaration(view, catalog);
         if (decl) return decl;
       }
-      return legalActions[0] ?? null;
+      // Never fall back to a siege this CPU has just decided against.
+      return legalActions.find((a) => a.type !== 'declareSiege') ?? null;
     }
   }
 }

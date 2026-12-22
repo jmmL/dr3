@@ -92,6 +92,8 @@ export interface FactionState {
   readonly deactivationGracePlayerIds?: readonly PlayerId[];
 }
 
+export type CpuArchetype = 'aggressive' | 'timid' | 'strategist' | 'friendly';
+
 export interface PlayerState {
   readonly id: PlayerId;
   readonly name: string;
@@ -103,6 +105,10 @@ export interface PlayerState {
   readonly eliminatedRound?: number | null;
   readonly usedAssassination: boolean;
   readonly duelledPlayerIds: readonly PlayerId[];
+  /** Playing style of a CPU opponent. */
+  readonly archetype?: CpuArchetype;
+  /** Players who have declared an attack or siege against this one. Public knowledge. */
+  readonly attackedBy?: readonly PlayerId[];
 }
 
 export interface SiegeState {
@@ -282,6 +288,7 @@ export interface PlayerConfig {
   readonly name: string;
   readonly isCpu: boolean;
   readonly homeFactionId?: FactionId;
+  readonly archetype?: CpuArchetype;
 }
 
 export interface GameSetupConfig {

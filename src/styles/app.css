@@ -818,6 +818,8 @@ button:disabled {
 }
 
 .modal-card {
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
   width: 100%;
   max-width: 400px;
   background: var(--surface);
@@ -841,6 +843,10 @@ button:disabled {
   font-weight: 600;
 }
 
+.modal-card > * {
+  flex-shrink: 0;
+}
+
 .form-field {
   display: flex;
   flex-direction: column;
@@ -851,6 +857,39 @@ button:disabled {
   font-size: 0.74rem;
   font-weight: 600;
   color: var(--ink-muted);
+}
+
+.opponent-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.opponent-fields legend {
+  margin-bottom: 0.3rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.opponent-fields select {
+  min-width: 0;
+  height: 32px;
+  padding: 0 0.4rem;
+  background: var(--inset-bg);
+  color: var(--ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-size: 0.8rem;
+}
+
+.opponent-fields p {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.74rem;
 }
 
 .form-error {

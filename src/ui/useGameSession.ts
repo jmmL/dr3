@@ -39,28 +39,26 @@ import {
   serializeSave,
   writeAutosave,
 } from '@/persistence/save-load';
-import type { Counter, CounterId, FactionId, GameAction, GameState, HexCoord } from '@/engine/types';
+import type { Counter, CounterId, GameAction, GameState, HexCoord, PlayerConfig } from '@/engine/types';
+import { buildPlayerConfigs, HUMAN_PLAYER_ID, type NewGameOptions } from './new-game';
 import { hexKey } from '@/engine/types';
 
-export const HUMAN_PLAYER_ID = 'p0';
-export const CPU_PLAYER_ID = 'p1';
+export { HUMAN_PLAYER_ID };
+
+/** The game shown on a first visit, before anyone has chosen their opponents. */
+const DEFAULT_PLAYERS: readonly PlayerConfig[] = [
+  { id: HUMAN_PLAYER_ID, name: 'You', isCpu: false, homeFactionId: 'hothior' },
+  { id: 'p1', name: 'CPU', isCpu: true, homeFactionId: 'mivior' },
+];
 
 function buildInitialState(
-  humanFaction: FactionId | undefined = 'hothior',
-  cpuFaction: FactionId | undefined = 'mivior',
+  players: readonly PlayerConfig[] = DEFAULT_PLAYERS,
   seed = 'dr3-default-seed',
   allowPlayerReentry = false,
 ): GameState {
   const catalog = loadReferenceCatalog();
   const result = createInitialGameState(
-    {
-      seed,
-      players: [
-        { id: HUMAN_PLAYER_ID, name: 'You', isCpu: false, homeFactionId: humanFaction },
-        { id: CPU_PLAYER_ID, name: 'CPU', isCpu: true, homeFactionId: cpuFaction },
-      ],
-      options: { allowPlayerReentry },
-    },
+    { seed, players, options: { allowPlayerReentry } },
     catalog,
   );
   if (!result.ok) {
@@ -426,16 +424,11 @@ export function useGameSession() {
       .map((cas) => cas.id);
   }, [isHumanTurn, state, catalog]);
 
-  const startNewGame = (opts: {
-    humanFaction?: FactionId;
-    cpuFaction?: FactionId;
-    seed: string;
-    allowPlayerReentry?: boolean;
-  }) => {
+  const startNewGame = (opts: NewGameOptions) => {
     workerClientRef.current?.cancelPending();
     setCpuThinking(false);
     setState(
-      buildInitialState(opts.humanFaction, opts.cpuFaction, opts.seed, opts.allowPlayerReentry),
+      buildInitialState(buildPlayerConfigs(opts), opts.seed, opts.allowPlayerReentry),
     );
     setUndoHistory(createUndoHistory());
     setSelectedHex(null);
