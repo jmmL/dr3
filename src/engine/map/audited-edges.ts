@@ -41,7 +41,7 @@ function buildEdgeIntSet(edges: readonly HexEdgePair[]): ReadonlySet<number> {
 }
 
 /**
- * Visually audited against public/assets/dr3hires.jpg (Rules 19.7.2, 19.8.3, 19.8.4):
+ * Visually audited against public/assets/minaria-map.jpg (Rules 19.7.2, 19.8.3, 19.8.4):
  * Every all-sea and all-lake hexside between two non-pure-water hexes where land units
  * may NEVER move, attack, retreat, advance, or exert Zone of Siege across the water.
  */
@@ -128,7 +128,7 @@ export const AUDITED_BLOCKED_WATER_EDGES: readonly HexEdgePair[] = [
 ];
 
 /**
- * Visually audited against public/assets/dr3hires.jpg (Rules 18.5.5, 19.8.2, 25.11.4.2):
+ * Visually audited against public/assets/minaria-map.jpg (Rules 18.5.5, 19.8.2, 25.11.4.2):
  * All-land hexsides between two adjacent coastal/port hexes where fleets may NEVER cross.
  */
 export const AUDITED_BLOCKED_LAND_EDGES_FOR_FLEETS: readonly HexEdgePair[] = [
@@ -174,7 +174,7 @@ export const AUDITED_BLOCKED_LAND_EDGES_FOR_FLEETS: readonly HexEdgePair[] = [
 ];
 
 /**
- * Visually audited against public/assets/dr3hires.jpg (Rules 19.4.1–19.4.3):
+ * Visually audited against public/assets/minaria-map.jpg (Rules 19.4.1–19.4.3):
  * Major-river crossing hexsides along The Deep from Lake Carth to the mouth.
  */
 export const AUDITED_MAJOR_RIVER_CROSSING_EDGES: readonly HexEdgePair[] = [

@@ -8,7 +8,7 @@ Single-player web implementation of **Divine Right (3rd Edition — Basic Game)*
 
 - **Engine:** Pure TypeScript immutable state reducer (`src/engine/reduce.ts`) with deterministic `xoshiro128**` PRNG (`src/engine/rng.ts`)
 - **UI:** React 18 + TypeScript + Vite (`src/App.tsx`, `src/ui/`)
-- **Map Rendering:** Hybrid hardware-accelerated `<canvas>` map layer (`public/assets/dr3hires.jpg`, 2556×1824) + odd-r pointy-top SVG hex/counter overlay (`src/ui/components/HexBoard.tsx`, `src/ui/map-calibration.ts`)
+- **Map Rendering:** Hybrid hardware-accelerated `<canvas>` map layer (`public/assets/minaria-map.jpg`, 2208×1680) + odd-r pointy-top SVG hex/counter overlay (`src/ui/components/HexBoard.tsx`, `src/ui/map-calibration.ts`)
 - **Testing:** Vitest (unit, rulebook coverage, invariants, and 250-game soak/fuzz suite) + Playwright (Chromium & WebKit/iOS Safari E2E)
 - **Hosting:** Static bundle deployed to GitHub Pages via `.github/workflows/deploy-pages.yml`
 

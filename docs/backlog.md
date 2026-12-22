@@ -28,7 +28,7 @@ Living backlog for the pure-TypeScript implementation of **Divine Right (3rd Edi
 ## Epic 2 — Rules Confidence & Verification Tooling
 
 - [x] **Visual Map Edge & Terrain Audit Overlay (Dev Mode)**
-  - Toggleable overlay on `HexBoard` drawing red bars on every blocked all-sea/all-lake hexside, blue bars on every major-river crossing, and terrain/kingdom labels directly over `dr3hires.jpg`.
+  - Toggleable overlay on `HexBoard` drawing red bars on every blocked all-sea/all-lake hexside, blue bars on every major-river crossing, and terrain/kingdom labels directly over `minaria-map.jpg`.
   - Visually audit every bay, peninsula, island, lake, and river mouth across all 1,070 hexes against the printed map.
 - [x] **Glass-Box Rules Math in UI**
   - Show explicit modifier breakdowns before and after actions:

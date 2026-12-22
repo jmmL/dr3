@@ -1476,3 +1476,9 @@ button:disabled {
     display: none;
   }
 }
+
+.map-key-image {
+  display: block;
+  width: 100%;
+  height: auto;
+}
