@@ -680,7 +680,8 @@ body,
   border-radius: 6px;
   box-shadow: var(--glass-shadow);
   font-size: 0.8rem;
-  z-index: 35;
+  /* Under the drawer, so an opened phone sheet covers it. */
+  z-index: 24;
 }
 
 .recap-list {
