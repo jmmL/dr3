@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   CounterId,
   GameAction,
@@ -10,12 +10,14 @@ import type {
 } from '@/engine/types';
 import { hexKey } from '@/engine/types';
 import { computeCombatMath } from '@/engine/rules/combat';
-import { formatHexLabel } from '@/ui/map-calibration';
+import { describeHex, describeUnitPlace } from '@/ui/place-names';
 import {
   AdvanceChoiceCard,
+  CasualtyChoiceCard,
   PlayerReentryVoteCard,
   PrisonerCaptureChoiceCard,
 } from './LifecycleDecisionCards';
+import { filterByTap } from './filter-by-tap';
 
 interface PendingDecisionPanelProps {
   readonly pending: PendingDecision;
@@ -27,6 +29,8 @@ interface PendingDecisionPanelProps {
   readonly friendlyCastleHexes: readonly HexCoord[];
   readonly friendlyPortHexes: readonly HexCoord[];
   readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
+  /** The hex last tapped on the map, used to answer "where?" and "which?" questions. */
+  readonly selectedHex: HexCoord | null;
 }
 
 export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
@@ -39,6 +43,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   friendlyCastleHexes,
   friendlyPortHexes,
   onDispatch,
+  selectedHex,
 }) => {
   const [selectedCasualties, setSelectedCasualties] = useState<CounterId[]>([]);
   const [selectedRetreatDest, setSelectedRetreatDest] = useState<number>(0);
@@ -54,7 +59,45 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
       setSelectedMercId(eligibleMercenaryReserves[0] ?? '');
       setSelectedMercHexIdx(0);
     }
-  }, [pending, eligibleMercenaryReserves]);
+    // Not the reserve list: it is a new array each render and would undo the player's choice.
+  }, [pending]);
+
+  const tappedRef = useRef(selectedHex);
+  useEffect(() => {
+    if (tappedRef.current === selectedHex) return;
+    tappedRef.current = selectedHex;
+    if (!selectedHex) return;
+    const same = (h: HexCoord) => h.col === selectedHex.col && h.row === selectedHex.row;
+    if (pending.kind === 'combat_retreat_choice') {
+      const idx = pending.legalDestinations.findIndex(same);
+      if (idx >= 0) setSelectedRetreatDest(idx);
+    } else if (pending.kind === 'event_replacement_choice') {
+      // Armies go to castles and fleets to ports, so the tapped hex may call for the other kind.
+      const isFleet = (id: string) => view.counters[id]?.type === 'fleet';
+      const current = selectedMercId || eligibleMercenaryReserves[0] || '';
+      for (const id of [current, ...eligibleMercenaryReserves]) {
+        const idx = (isFleet(id) ? friendlyPortHexes : friendlyCastleHexes).findIndex(same);
+        if (idx < 0) continue;
+        setSelectedMercId(id);
+        setSelectedMercHexIdx(idx);
+        break;
+      }
+    }
+  }, [
+    selectedHex,
+    pending,
+    view.counters,
+    selectedMercId,
+    eligibleMercenaryReserves,
+    friendlyPortHexes,
+    friendlyCastleHexes,
+  ]);
+
+  const unitLabel = (cid: CounterId) => {
+    const unit = view.counters[cid]!;
+    const place = describeUnitPlace(catalog, view.counters, unit);
+    return place ? `${unit.name} · ${place}` : unit.name;
+  };
 
   if (pending.playerId !== humanPlayerId) {
     return (
@@ -89,10 +132,11 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
     return (
       <section className="panel panel--accent" data-testid="event-loss-panel">
         <h2>{pending.eventName} — Choose Unit to Lose</h2>
-        <p className="muted">Select one eligible unit to eliminate:</p>
+        <p className="muted">
+          Select one unit to eliminate. Tap a highlighted hex on the map to list only its units.
+        </p>
         <div className="action-stack">
-          {pending.eligibleCounterIds.map((cid) => {
-            const c = view.counters[cid]!;
+          {filterByTap(pending.eligibleCounterIds, view, selectedHex).map((cid) => {
             return (
               <button
                 key={cid}
@@ -106,7 +150,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
                   )
                 }
               >
-                Lose {c.name} ({c.type})
+                Lose {unitLabel(cid)}
               </button>
             );
           })}
@@ -155,7 +199,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
 
         {pending.allowMercenary && eligibleMercenaryReserves.length > 0 && chosenHex && (
           <div className="action-stack" style={{ marginTop: '0.5rem' }}>
-            <strong className="mini-label">Deploy Mercenary:</strong>
+            <strong className="mini-label">Deploy Mercenary (or tap a highlighted hex):</strong>
             <select value={selectedMercId} onChange={(e) => setSelectedMercId(e.target.value)}>
               {eligibleMercenaryReserves.map((cid) => {
                 const c = view.counters[cid]!;
@@ -176,7 +220,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
             >
               {hexOptions.map((h, idx) => (
                 <option key={`${h.col},${h.row}`} value={idx}>
-                  {formatHexLabel(h.col, h.row)}
+                  {describeHex(catalog, h.col, h.row)}
                 </option>
               ))}
             </select>
@@ -240,7 +284,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
       <section className="panel panel--accent" data-testid="retreat-choice-panel">
         <h2>Retreat Before Combat? (Rule 25.2)</h2>
         <p className="muted">
-          Your forces at {formatHexLabel(pending.targetHex.col, pending.targetHex.row)} are under
+          Your forces at {describeHex(catalog, pending.targetHex.col, pending.targetHex.row)} are under
           attack! Attempt retreat (Human 4+, Non-Human 3+) or stand and fight?
         </p>
         {combatMath && (
@@ -270,10 +314,10 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
                   d.col === pending.targetHex.col && d.row === pending.targetHex.row;
                 const disp = pending.displacementByDestKey?.[hexKey(d.col, d.row)];
                 const label = isOwnCastle
-                  ? `Retreat inside castle (${formatHexLabel(d.col, d.row)})`
+                  ? `Retreat inside castle (${describeHex(catalog, d.col, d.row)})`
                   : disp
-                    ? `Retreat to ${formatHexLabel(d.col, d.row)} (displaces ally to ${formatHexLabel(disp.displacedTo.col, disp.displacedTo.row)})`
-                    : `Retreat to ${formatHexLabel(d.col, d.row)}`;
+                    ? `Retreat to ${describeHex(catalog, d.col, d.row)} (displaces ally to ${describeHex(catalog, disp.displacedTo.col, disp.displacedTo.row)})`
+                    : `Retreat to ${describeHex(catalog, d.col, d.row)}`;
                 return (
                   <option key={`${d.col},${d.row}`} value={idx}>
                     {label}
@@ -320,47 +364,21 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   }
 
   if (pending.kind === 'combat_casualty_choice') {
-    const toggle = (cid: CounterId) => {
-      setSelectedCasualties((prev) =>
-        prev.includes(cid) ? prev.filter((id) => id !== cid) : [...prev, cid],
-      );
-    };
     return (
-      <section className="panel panel--accent" data-testid="casualty-choice-panel">
-        <h2>Select {pending.requiredLosses} Casualty(s)</h2>
-        <div className="action-stack">
-          {pending.eligibleCounterIds.map((cid) => {
-            const c = view.counters[cid]!;
-            return (
-              <label key={cid} className="check-row">
-                <input
-                  type="checkbox"
-                  checked={selectedCasualties.includes(cid)}
-                  onChange={() => toggle(cid)}
-                />
-                <span>{c.name}</span>
-              </label>
-            );
-          })}
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={selectedCasualties.length !== pending.requiredLosses}
-            onClick={() =>
-              onDispatch(
-                {
-                  type: 'resolveCasualtyChoice',
-                  playerId: humanPlayerId,
-                  counterIds: selectedCasualties,
-                },
-                false,
-              )
-            }
-          >
-            Confirm Casualties ({selectedCasualties.length}/{pending.requiredLosses})
-          </button>
-        </div>
-      </section>
+      <CasualtyChoiceCard
+        pending={pending}
+        view={view}
+        catalog={catalog}
+        humanPlayerId={humanPlayerId}
+        selected={selectedCasualties}
+        onToggle={(cid) =>
+          setSelectedCasualties((prev) =>
+            prev.includes(cid) ? prev.filter((id) => id !== cid) : [...prev, cid],
+          )
+        }
+        unitLabel={unitLabel}
+        onDispatch={onDispatch}
+      />
     );
   }
 
@@ -390,6 +408,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   if (pending.kind === 'combat_advance_choice') {
     return (
       <AdvanceChoiceCard
+        catalog={catalog}
         key={pending.id}
         pending={pending}
         view={view}

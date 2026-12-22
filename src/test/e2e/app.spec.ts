@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { closeSheetDetails, openSheetDetails } from './helpers';
+import { closeSheetDetails, openGame, openSheetDetails } from './helpers';
 
 test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
   test('human and CPU execute Turn 1 with pan/zoom, hover path preview, tabbed drawer, and save/load', async ({
@@ -15,7 +15,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
       failedRequests.push(`${req.url()} (${req.failure()?.errorText ?? 'failed'})`);
     });
 
-    await page.goto('/');
+    await openGame(page);
     await openSheetDetails(page);
 
     const svg = page.getByTestId('board-svg');
@@ -176,6 +176,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     // Load restores Round 1 via Menu dropdown
     await page.getByTestId('game-menu-btn').click();
     await page.getByRole('menuitem', { name: 'Load Slot A' }).click();
+    await page.getByTestId('confirm-yes').click(); // Turn 1 is unsaved progress.
     await expect(page.getByTestId('round-indicator')).toContainText('Round 1 / 20');
 
     expect(consoleErrors).toEqual([]);
@@ -183,7 +184,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
   });
 
   test('supports starting a New Game as Zorn and deploying Nithmere units', async ({ page }) => {
-    await page.goto('/');
+    await openGame(page);
 
     await page.getByTestId('game-menu-btn').click();
     await page.getByRole('menuitem', { name: 'New Game…' }).click();
@@ -218,7 +219,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
       failedRequests.push(`${req.url()} (${req.failure()?.errorText ?? 'failed'})`);
     });
 
-    await page.goto('/');
+    await openGame(page);
     await openSheetDetails(page);
     const svg = page.getByTestId('board-svg');
     await expect(svg).toBeVisible();
@@ -270,6 +271,7 @@ test.describe('DR3 Complete Turn & Epic 1 Tabletop UX', () => {
     await page.getByTestId('game-menu-btn').click();
     await page.getByRole('menuitem', { name: 'Dev Scenarios…' }).click();
     await page.getByTestId('scenario-btn-zorn_setup').click();
+    await page.getByTestId('confirm-yes').click(); // The debark above was unsaved progress.
     await expect(page.getByTestId('zorn-deployment-panel')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);

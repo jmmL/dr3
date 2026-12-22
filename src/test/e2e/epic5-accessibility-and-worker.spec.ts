@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openSheetDetails } from './helpers';
+import { openSheetDetails, openGame } from './helpers';
 
 test.describe('Epic 5 — Web Worker CPU, Accessibility & Colorblind Badges', () => {
   test('offloads CPU turn to Web Worker, cancels cleanly on New Game, and exposes ARIA + keyboard navigation + monogram badges', async ({
@@ -14,7 +14,7 @@ test.describe('Epic 5 — Web Worker CPU, Accessibility & Colorblind Badges', ()
       pageErrors.push(err.message);
     });
 
-    await page.goto('/');
+    await openGame(page);
     await openSheetDetails(page);
 
     // Wait for SVG board & colorblind monogram badge in TurnHud
@@ -108,6 +108,7 @@ test.describe('Epic 5 — Web Worker CPU, Accessibility & Colorblind Badges', ()
     await page.locator('#human-faction').selectOption('hothior');
     await page.locator('#cpu-faction').selectOption('mivior');
     await page.getByRole('button', { name: 'Start Campaign' }).click();
+    await page.getByTestId('confirm-yes').click(); // The turn just played is unsaved.
     await expect(page.getByTestId('round-indicator')).toContainText('Round 1 / 20');
     await expect(page.getByTestId('roll-event-btn')).toBeVisible();
 

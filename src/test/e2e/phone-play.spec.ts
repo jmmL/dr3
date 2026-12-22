@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openGame } from './helpers';
 
 test.use({ viewport: { width: 390, height: 664 }, hasTouch: true });
 // Firefox has no touch emulation for tap().
@@ -23,7 +24,7 @@ test.describe('Phone play', () => {
   ]) {
     test(`diplomacy buttons are on screen at ${size.width}x${size.height}`, async ({ page }) => {
       await page.setViewportSize(size);
-      await page.goto('/');
+      await openGame(page);
       await advanceToDiplomacy(page);
       for (const id of ['attempt-diplomacy-btn', 'skip-diplomacy-btn']) {
         await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 });
@@ -33,7 +34,7 @@ test.describe('Phone play', () => {
   }
 
   test('a reload resumes the game', async ({ page }) => {
-    await page.goto('/');
+    await openGame(page);
     await advanceToDiplomacy(page);
     await page.reload();
     await expect(page.getByTestId('stage-diplomacy-panel')).toBeVisible();
@@ -41,7 +42,7 @@ test.describe('Phone play', () => {
   });
 
   test('a tapped move shows its cost and waits for confirmation', async ({ page }) => {
-    await page.goto('/');
+    await openGame(page);
     await advanceToDiplomacy(page);
     await page.getByTestId('skip-diplomacy-btn').tap();
     await page.getByTestId('advance-stage-btn').tap();

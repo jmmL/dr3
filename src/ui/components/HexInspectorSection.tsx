@@ -10,7 +10,7 @@ import type {
 } from '@/engine/types';
 import { getHex, hasTerrain } from '@/engine/map/hex-grid';
 import { ISLE_OF_FRIGHT_COORD, isPortHex } from '@/engine/map/terrain';
-import { formatHexLabel } from '@/ui/map-calibration';
+import { gridLabel } from '@/ui/place-names';
 import { AnchorIcon, CastleIcon, CrownIcon, ScrollIcon, ShipIcon, SwordsIcon } from './Icons';
 import { FactionBadge } from './FactionBadge';
 
@@ -121,7 +121,7 @@ export const HexInspectorSection: React.FC<HexInspectorSectionProps> = ({
       <div className="section-header-row">
         <h2 className="section-heading">Hex Dossier</h2>
         {selectedHex && (
-          <span className="coord-label num">{formatHexLabel(selectedHex.col, selectedHex.row)}</span>
+          <span className="coord-label num">{gridLabel(selectedHex.col, selectedHex.row)}</span>
         )}
       </div>
 

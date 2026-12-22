@@ -19,6 +19,9 @@ interface TurnHudProps {
   readonly onImportClick: () => void;
   readonly onOpenScenarios: () => void;
   readonly onOpenNewGame: () => void;
+  readonly onOpenHelp: () => void;
+  readonly devTools: boolean;
+  readonly onToggleDevTools: () => void;
 }
 
 const STAGE_SHORT: Record<TurnStage, { letter: string; label: string }> = {
@@ -45,6 +48,9 @@ export const TurnHud: React.FC<TurnHudProps> = ({
   onImportClick,
   onOpenScenarios,
   onOpenNewGame,
+  onOpenHelp,
+  devTools,
+  onToggleDevTools,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -138,6 +144,26 @@ export const TurnHud: React.FC<TurnHudProps> = ({
       <div className="top-bar-right">
         <button
           type="button"
+          className="btn-bar score-btn num"
+          data-testid="score-btn"
+          onClick={onOpenHelp}
+          title="Score and how to win"
+          aria-label={`Your score: ${view.players[view.viewerPlayerId]?.victoryPoints ?? 0} victory points. How to win`}
+        >
+          {view.players[view.viewerPlayerId]?.victoryPoints ?? 0} VP
+          <span className="btn-label">
+            {' '}
+            · rival{' '}
+            {Math.max(
+              0,
+              ...view.playerIds
+                .filter((pid) => pid !== view.viewerPlayerId)
+                .map((pid) => view.players[pid]!.victoryPoints),
+            )}
+          </span>
+        </button>
+        <button
+          type="button"
           className="btn-bar"
           disabled={!canUndo}
           onClick={onUndo}
@@ -192,19 +218,30 @@ export const TurnHud: React.FC<TurnHudProps> = ({
               <button type="button" role="menuitem" onClick={() => runMenuAction(onExport)}>
                 Export Save JSON
               </button>
-              <button type="button" role="menuitem" onClick={() => runMenuAction(onExportRegression)}>
-                Export Regression Test
-              </button>
               <button type="button" role="menuitem" onClick={() => runMenuAction(onImportClick)}>
                 Import Save JSON
               </button>
               <div className="dropdown-divider" />
-              <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenScenarios)}>
-                Dev Scenarios…
-              </button>
               <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenNewGame)}>
                 New Game…
               </button>
+              <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenHelp)}>
+                How to Win
+              </button>
+              <div className="dropdown-divider" />
+              <button type="button" role="menuitem" onClick={() => runMenuAction(onToggleDevTools)}>
+                {devTools ? 'Hide' : 'Show'} Developer Tools
+              </button>
+              {devTools && (
+                <>
+                  <button type="button" role="menuitem" onClick={() => runMenuAction(onOpenScenarios)}>
+                    Dev Scenarios…
+                  </button>
+                  <button type="button" role="menuitem" onClick={() => runMenuAction(onExportRegression)}>
+                    Export Regression Test
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

@@ -16,7 +16,8 @@ import {
   findUnassignedMandatoryAttackers,
   getOutsideEnemyCombatUnits,
 } from '@/engine/rules/combat';
-import { formatHexLabel } from '@/ui/map-calibration';
+import { describeHex, humanizeMessage } from '@/ui/place-names';
+import type { ConfirmRequest } from './Modal';
 
 interface CombatStagePanelProps {
   readonly view: PlayerView;
@@ -27,11 +28,13 @@ interface CombatStagePanelProps {
   readonly attackableHexKeys: ReadonlySet<string>;
   readonly eligibleSiegeCastles: readonly string[];
   readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
+  readonly canStillAttack: boolean;
+  readonly onConfirmRequest: (request: ConfirmRequest) => void;
 }
 
-function targetLabel(attack: DeclaredAttack): string {
+function targetLabel(catalog: ReferenceCatalog, attack: DeclaredAttack): string {
   return getAttackTargetHexes(attack)
-    .map((h) => formatHexLabel(h.col, h.row))
+    .map((h) => describeHex(catalog, h.col, h.row))
     .join(' and ');
 }
 
@@ -104,7 +107,10 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
   attackableHexKeys,
   eligibleSiegeCastles,
   onDispatch,
+  canStillAttack,
+  onConfirmRequest,
 }) => {
+  const endTurn = () => onDispatch({ type: 'endPlayerTurn', playerId: humanPlayerId }, false);
   const declared = view.turnState.declaredAttacks;
   const unresolved = declared.filter((a) => !a.resolved);
   const unassignedMandatory = !view.turnState.declarationsClosed
@@ -150,16 +156,16 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
       {!view.turnState.declarationsClosed ? (
         <>
           <p className="muted">
-            Select adjacent units and click a red target hex to declare an attack (optional).
+            Select adjacent units and tap a target hex marked ⚔ to declare an attack (optional).
           </p>
           {hoverCombatMath && hoverTargetCoord && (
             <CombatMathBox
-              title={`Preview · ${formatHexLabel(hoverTargetCoord.col, hoverTargetCoord.row)}`}
+              title={`Preview · ${describeHex(catalog, hoverTargetCoord.col, hoverTargetCoord.row)}`}
               math={hoverCombatMath}
             />
           )}
           {combinedTargets.map(([first, second]) => {
-            const label = `${formatHexLabel(first.col, first.row)} and ${formatHexLabel(second.col, second.row)}`;
+            const label = `${describeHex(catalog, first.col, first.row)} and ${describeHex(catalog, second.col, second.row)}`;
             const defender = getOutsideEnemyCombatUnits(view, humanPlayerId, first)[0]!.ownerPlayerId!;
             const m = computeCombatMath(view, catalog, selectedCounterIds, first, defender, [second]);
             return (
@@ -214,7 +220,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
                 return m ? (
                   <CombatMathBox
                     key={atk.id}
-                    title={`Declared · ${targetLabel(atk)}`}
+                    title={`Declared · ${targetLabel(catalog, atk)}`}
                     math={m}
                   />
                 ) : null;
@@ -244,7 +250,18 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
               type="button"
               className="btn-primary"
               data-testid="end-turn-btn"
-              onClick={() => onDispatch({ type: 'endPlayerTurn', playerId: humanPlayerId }, false)}
+              onClick={() => {
+                if (!canStillAttack) {
+                  endTurn();
+                  return;
+                }
+                onConfirmRequest({
+                  title: 'End turn without attacking?',
+                  message: 'You can still attack. Ending the turn cannot be undone.',
+                  confirmLabel: 'End turn',
+                  onConfirm: endTurn,
+                });
+              }}
             >
               End Player Turn
             </button>
@@ -266,7 +283,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
               <div key={atk.id} className="action-stack">
                 {m && (
                   <CombatMathBox
-                    title={`Odds · ${targetLabel(atk)}`}
+                    title={`Odds · ${targetLabel(catalog, atk)}`}
                     math={m}
                   />
                 )}
@@ -281,7 +298,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
                     )
                   }
                 >
-                  Resolve Battle at {targetLabel(atk)}
+                  Resolve Battle at {targetLabel(catalog, atk)}
                 </button>
               </div>
             );
@@ -289,7 +306,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
           {latestCombatLog && (
             <div className="glassbox" data-testid="combat-result-box">
               <div className="glassbox-title">Last Battle Result</div>
-              <p className="muted">{latestCombatLog.message}</p>
+              <p className="muted">{humanizeMessage(catalog, latestCombatLog.message)}</p>
             </div>
           )}
         </div>
@@ -298,7 +315,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
           {latestCombatLog ? (
             <div className="glassbox" data-testid="combat-result-box">
               <div className="glassbox-title">Battle Result</div>
-              <p className="muted">{latestCombatLog.message}</p>
+              <p className="muted">{humanizeMessage(catalog, latestCombatLog.message)}</p>
             </div>
           ) : (
             <p className="muted">All declared battles resolved.</p>
@@ -307,7 +324,7 @@ export const CombatStagePanel: React.FC<CombatStagePanelProps> = ({
             type="button"
             className="btn-primary"
             data-testid="end-turn-btn"
-            onClick={() => onDispatch({ type: 'endPlayerTurn', playerId: humanPlayerId }, false)}
+            onClick={endTurn}
           >
             End Player Turn
           </button>

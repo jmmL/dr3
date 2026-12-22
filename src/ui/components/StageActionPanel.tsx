@@ -15,6 +15,8 @@ import { computeSiegeMath } from '@/engine/rules/siege';
 import { getHex } from '@/engine/map/hex-grid';
 import { ISLE_OF_FRIGHT_COORD, isPortHex } from '@/engine/map/terrain';
 import { PendingDecisionPanel } from './PendingDecisionPanel';
+import type { ConfirmRequest } from './Modal';
+import { describeHex, gridLabel, humanizeMessage } from '@/ui/place-names';
 import { DiplomacyPanel } from './DiplomacyPanel';
 import { SiegeStagePanel } from './SiegeStagePanel';
 import { CombatStagePanel } from './CombatStagePanel';
@@ -34,6 +36,9 @@ interface StageActionPanelProps {
   readonly friendlyCastleHexes: readonly HexCoord[];
   readonly friendlyPortHexes: readonly HexCoord[];
   readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
+  readonly selectedHex: HexCoord | null;
+  readonly canStillAttack: boolean;
+  readonly onConfirmRequest: (request: ConfirmRequest) => void;
 }
 
 export const StageActionPanel: React.FC<StageActionPanelProps> = ({
@@ -51,6 +56,9 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
   friendlyCastleHexes,
   friendlyPortHexes,
   onDispatch,
+  selectedHex,
+  canStillAttack,
+  onConfirmRequest,
 }) => {
   const hand = view.players[humanPlayerId]!.hand ?? [];
 
@@ -68,6 +76,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
         friendlyCastleHexes={friendlyCastleHexes}
         friendlyPortHexes={friendlyPortHexes}
         onDispatch={onDispatch}
+        selectedHex={selectedHex}
       />
     );
   }
@@ -107,7 +116,9 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
                   [{view.turnState.lastEvent.dice[0]}+{view.turnState.lastEvent.dice[1]}=
                   {view.turnState.lastEvent.total}] {view.turnState.lastEvent.name}
                 </strong>
-                <p className="muted">{view.turnState.lastEvent.detail}</p>
+                <p className="muted">
+                  {humanizeMessage(catalog, view.turnState.lastEvent.detail)}
+                </p>
               </div>
             )}
             <button
@@ -267,7 +278,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
               {routeMath.steps.map((step, idx) => (
                 <li key={`${step.to.col},${step.to.row},${idx}`}>
                   <span className="num">
-                    ({step.to.col},{step.to.row})
+                    {gridLabel(step.to.col, step.to.row)}
                   </span>
                   :{' '}
                   {step.terms
@@ -322,7 +333,7 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
                   )
                 }
               >
-                Debark {cargo.name} at ({to.col}, {to.row})
+                Debark {cargo.name} at {describeHex(catalog, to.col, to.row)}
               </button>
             ))}
           </div>
@@ -349,6 +360,8 @@ export const StageActionPanel: React.FC<StageActionPanelProps> = ({
       attackableHexKeys={attackableHexKeys}
       eligibleSiegeCastles={eligibleSiegeCastles}
       onDispatch={onDispatch}
+      canStillAttack={canStillAttack}
+      onConfirmRequest={onConfirmRequest}
     />
   );
 };

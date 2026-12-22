@@ -3,6 +3,7 @@ import { CrosshairIcon, GridIcon } from './Icons';
 
 interface MapToolbarProps {
   readonly drawerOpen: boolean;
+  readonly devTools: boolean;
   readonly zoomPercent: number;
   readonly showGrid: boolean;
   readonly showAudit: boolean;
@@ -16,6 +17,7 @@ interface MapToolbarProps {
 
 export const MapToolbar: React.FC<MapToolbarProps> = ({
   drawerOpen,
+  devTools,
   zoomPercent,
   showGrid,
   showAudit,
@@ -69,25 +71,29 @@ export const MapToolbar: React.FC<MapToolbarProps> = ({
       <CrosshairIcon size={13} />
       <span>Center</span>
     </button>
-    <button
-      type="button"
-      className={`seg-btn ${showGrid ? 'seg-btn--active' : ''}`}
-      onClick={onToggleGrid}
-      aria-pressed={showGrid}
-      title="Toggle SVG hex grid (G)"
-    >
-      <GridIcon size={13} />
-      <span>Grid</span>
-    </button>
-    <button
-      type="button"
-      className={`seg-btn ${showAudit ? 'seg-btn--active' : ''}`}
-      data-testid="toggle-audit-btn"
-      onClick={onToggleAudit}
-      aria-pressed={showAudit}
-      title="Toggle edge and terrain audit overlay (A)"
-    >
-      <span>Audit</span>
-    </button>
+    {devTools && (
+      <>
+        <button
+          type="button"
+          className={`seg-btn ${showGrid ? 'seg-btn--active' : ''}`}
+          onClick={onToggleGrid}
+          aria-pressed={showGrid}
+          title="Toggle SVG hex grid (G)"
+        >
+          <GridIcon size={13} />
+          <span>Grid</span>
+        </button>
+        <button
+          type="button"
+          className={`seg-btn ${showAudit ? 'seg-btn--active' : ''}`}
+          data-testid="toggle-audit-btn"
+          onClick={onToggleAudit}
+          aria-pressed={showAudit}
+          title="Toggle edge and terrain audit overlay (A)"
+        >
+          <span>Audit</span>
+        </button>
+      </>
+    )}
   </div>
 );

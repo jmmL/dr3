@@ -23,9 +23,6 @@ import {
 } from '@/engine/map/pathfinding';
 import { canCounterMoveThisTurn } from '@/engine/rules/movement';
 import { evaluateSiegeRequirements } from '@/engine/rules/siege';
-import { getOutsideEnemyCombatUnits, isCounterEligibleToAttack } from '@/engine/rules/combat';
-import { getHex, getNeighborCoords } from '@/engine/map/hex-grid';
-import { canUnitCrossHexsideForCombat } from '@/engine/map/terrain';
 import { buildDevScenario, type DevScenarioId } from '@/engine/scenarios/dev-scenarios';
 import {
   buildRegressionTestFixture,
@@ -42,6 +39,8 @@ import {
 import type { Counter, CounterId, GameAction, GameState, HexCoord, PlayerConfig } from '@/engine/types';
 import { buildPlayerConfigs, HUMAN_PLAYER_ID, type NewGameOptions } from './new-game';
 import { hexKey } from '@/engine/types';
+import { hasOpenAttack, listAttackableHexKeys } from './attack-targets';
+import { useTurnRecap } from './useTurnRecap';
 
 export { HUMAN_PLAYER_ID };
 
@@ -115,6 +114,9 @@ export function useGameSession() {
   }, [state]);
 
   const view = useMemo(() => getPlayerView(state, HUMAN_PLAYER_ID), [state]);
+  const recap = useTurnRecap(state, HUMAN_PLAYER_ID, catalog);
+  // Revision at the last start, load or save; anything later would be lost by replacing the game.
+  const [savedRevision, setSavedRevision] = useState(0);
   const activePlayerId = getActivePlayerId(state);
   const activePlayer = activePlayerId ? state.players[activePlayerId] : null;
   const isHumanTurn = activePlayerId === HUMAN_PLAYER_ID;
@@ -253,50 +255,54 @@ export function useGameSession() {
       for (const coord of pending.legalDestinations) map.set(hexKey(coord.col, coord.row), null);
       return map;
     }
+    if (pending?.playerId === HUMAN_PLAYER_ID) {
+      if (pending.kind === 'event_loss_choice' || pending.kind === 'combat_casualty_choice') {
+        for (const id of pending.eligibleCounterIds) {
+          const loc = view.counters[id]?.location;
+          if (loc?.kind === 'hex') map.set(hexKey(loc.col, loc.row), null);
+        }
+      }
+      if (pending.kind === 'event_replacement_choice' && pending.allowMercenary) {
+        const reserves = listEligibleMercenaryReserves(view, HUMAN_PLAYER_ID);
+        const fleets = reserves.filter((id) => view.counters[id]?.type === 'fleet').length;
+        const coords = [
+          ...(reserves.length > fleets
+            ? listFriendlyMercenaryPlacementHexes(view, HUMAN_PLAYER_ID, false)
+            : []),
+          ...(fleets > 0 ? listFriendlyMercenaryPlacementHexes(view, HUMAN_PLAYER_ID, true) : []),
+        ];
+        for (const coord of coords) map.set(hexKey(coord.col, coord.row), null);
+      }
+    }
     for (const [k, dest] of reachableDestinations.entries()) {
       map.set(k, dest.cost);
     }
     return map;
-  }, [view.pendingDecision, reachableDestinations, catalog]);
+  }, [view, reachableDestinations, catalog]);
 
   const attackableHexKeys = useMemo(() => {
-    const keys = new Set<string>();
     if (
       !isHumanTurn ||
       state.stage !== 'combat' ||
       state.turnState.declarationsClosed ||
-      state.pendingDecisions.length > 0 ||
-      selectedCounterIds.length === 0
+      state.pendingDecisions.length > 0
     ) {
-      return keys;
+      return new Set<string>();
     }
-    const attackers = selectedCounterIds
+    const units = selectedCounterIds
       .map((id) => state.counters[id])
-      .filter((c): c is Counter => Boolean(c && isCounterEligibleToAttack(state, c, HUMAN_PLAYER_ID).ok));
-    if (!attackers.some((c) => c.type === 'army' || c.type === 'fleet')) return keys;
-    const origin = attackers[0]!.location;
-    if (origin.kind !== 'hex') return keys;
-
-    const originHex = getHex(catalog.map, origin.col, origin.row);
-    if (!originHex) return keys;
-
-    for (const nb of getNeighborCoords(catalog.map, origin.col, origin.row)) {
-      const k = hexKey(nb.col, nb.row);
-      // An attacked hex stays open to units joining a single-stack attack on it.
-      const joinable = state.turnState.declaredAttacks.some(
-        (atk) => !atk.additionalTargetHexes && hexKey(atk.targetHex.col, atk.targetHex.row) === k,
-      );
-      if (state.turnState.attackedHexKeys.includes(k) && !joinable) continue;
-      if (getOutsideEnemyCombatUnits(state, HUMAN_PLAYER_ID, nb).length === 0) continue;
-      const nbHex = getHex(catalog.map, nb.col, nb.row);
-      if (!nbHex) continue;
-      const valid = attackers.every((a) =>
-        canUnitCrossHexsideForCombat(catalog.map, state, a.type, originHex, nbHex, HUMAN_PLAYER_ID),
-      );
-      if (valid) keys.add(k);
-    }
-    return keys;
+      .filter((c): c is Counter => Boolean(c));
+    return listAttackableHexKeys(state, catalog, HUMAN_PLAYER_ID, units);
   }, [isHumanTurn, state, selectedCounterIds, catalog]);
+
+  const canStillAttack = useMemo(
+    () =>
+      isHumanTurn &&
+      state.stage === 'combat' &&
+      state.turnState.declaredAttacks.length === 0 &&
+      hasOpenAttack(state, catalog, HUMAN_PLAYER_ID),
+    [isHumanTurn, state, catalog],
+  );
 
   const focusHex = useMemo<HexCoord>(() => {
     if (selectedHex) return selectedHex;
@@ -427,9 +433,14 @@ export function useGameSession() {
   const startNewGame = (opts: NewGameOptions) => {
     workerClientRef.current?.cancelPending();
     setCpuThinking(false);
-    setState(
-      buildInitialState(buildPlayerConfigs(opts), opts.seed, opts.allowPlayerReentry),
+    const next = buildInitialState(
+      buildPlayerConfigs(opts),
+      opts.seed,
+      opts.allowPlayerReentry,
     );
+    setState(next);
+    setSavedRevision(next.revision);
+    recap.reset(0);
     setUndoHistory(createUndoHistory());
     setSelectedHex(null);
     setSelectedCounterIds([]);
@@ -449,6 +460,7 @@ export function useGameSession() {
 
   const save = () => {
     const res = saveToLocalStorage(state);
+    if (res.ok) setSavedRevision(state.revision);
     setStatusMessage(res.ok ? 'Saved game to Slot A.' : res.reason);
   };
 
@@ -463,6 +475,8 @@ export function useGameSession() {
     setState(res.value);
     setUndoHistory(createUndoHistory());
     setSelectedCounterIds([]);
+    setSavedRevision(res.value.revision);
+    recap.reset(null);
     setStatusMessage('Loaded game from Slot A.');
   };
 
@@ -475,6 +489,7 @@ export function useGameSession() {
     link.download = `dr3-round-${state.round}.json`;
     link.click();
     URL.revokeObjectURL(url);
+    setSavedRevision(state.revision);
     setStatusMessage('Exported save file.');
   };
 
@@ -489,6 +504,8 @@ export function useGameSession() {
     setState(res.value);
     setUndoHistory(createUndoHistory());
     setSelectedCounterIds([]);
+    setSavedRevision(res.value.revision);
+    recap.reset(null);
     setStatusMessage('Imported save file.');
   };
 
@@ -515,6 +532,8 @@ export function useGameSession() {
       setSelectedCounterIds([]);
     }
     setState(built.state);
+    setSavedRevision(built.state.revision);
+    recap.reset(null);
     setUndoHistory(createUndoHistory());
     setSelectedHex(built.selectHex);
     setStatusMessage(`Loaded scenario: ${built.meta.title}.`);
@@ -547,6 +566,10 @@ export function useGameSession() {
     reachableDestinations,
     highlightedHexCosts,
     attackableHexKeys,
+    canStillAttack,
+    recap,
+    isFirstVisit: restored === null,
+    hasUnsavedProgress: state.phase !== 'gameover' && state.revision > savedRevision,
     eligibleSiegeCastles,
     eligibleRegularReplacements: listEligibleRegularReplacements(state, HUMAN_PLAYER_ID),
     eligibleMercenaryReserves: listEligibleMercenaryReserves(state, HUMAN_PLAYER_ID),
