@@ -7,12 +7,13 @@ import type {
   PlayerView,
   ReferenceCatalog,
 } from '@/engine/types';
-import { formatHexLabel } from '@/ui/map-calibration';
+import { describeHex, humanizeMessage } from '@/ui/place-names';
 
 interface AdvanceChoiceCardProps {
   readonly pending: Extract<PendingDecision, { kind: 'combat_advance_choice' }>;
   readonly view: PlayerView;
   readonly humanPlayerId: PlayerId;
+  readonly catalog: ReferenceCatalog;
   readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
 }
 
@@ -20,6 +21,7 @@ export const AdvanceChoiceCard: React.FC<AdvanceChoiceCardProps> = ({
   pending,
   view,
   humanPlayerId,
+  catalog,
   onDispatch,
 }) => {
   const [selectedAdvancers, setSelectedAdvancers] = useState<CounterId[]>([
@@ -38,8 +40,8 @@ export const AdvanceChoiceCard: React.FC<AdvanceChoiceCardProps> = ({
     <section className="panel panel--accent" data-testid="advance-choice-panel">
       <h2>
         {pending.ruleRef === '17.8.4.6'
-          ? `Advance Into Plundered Castle ${formatHexLabel(pending.targetHex.col, pending.targetHex.row)}?`
-          : `Advance Into ${formatHexLabel(pending.targetHex.col, pending.targetHex.row)}?`}
+          ? `Advance Into Plundered Castle ${describeHex(catalog, pending.targetHex.col, pending.targetHex.row)}?`
+          : `Advance Into ${describeHex(catalog, pending.targetHex.col, pending.targetHex.row)}?`}
       </h2>
       <div className="action-stack">
         {pending.eligibleCounterIds.map((cid) => {
@@ -194,6 +196,52 @@ export const PlayerReentryVoteCard: React.FC<{
           }
         >
           Veto Re-Entry
+        </button>
+      </div>
+    </section>
+  );
+};
+
+export const CasualtyChoiceCard: React.FC<{
+  readonly pending: Extract<PendingDecision, { kind: 'combat_casualty_choice' }>;
+  readonly view: PlayerView;
+  readonly catalog: ReferenceCatalog;
+  readonly humanPlayerId: PlayerId;
+  readonly selected: readonly CounterId[];
+  readonly onToggle: (counterId: CounterId) => void;
+  readonly unitLabel: (counterId: CounterId) => string;
+  readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
+}> = ({ pending, view, catalog, humanPlayerId, selected, onToggle, unitLabel, onDispatch }) => {
+  // The roll that caused these losses, so the choice isn't made blind.
+  const battle = [...view.log].reverse().find((entry) => entry.message.includes('→ Losses'));
+  return (
+    <section className="panel panel--accent" data-testid="casualty-choice-panel">
+      <h2>Select {pending.requiredLosses} Casualty(s)</h2>
+      {battle && (
+        <div className="glassbox" data-testid="casualty-battle-result">
+          <div className="glassbox-title">The Roll · you are the {pending.side}</div>
+          <p className="muted">{humanizeMessage(catalog, battle.message)}</p>
+        </div>
+      )}
+      <div className="action-stack">
+        {pending.eligibleCounterIds.map((cid) => (
+          <label key={cid} className="check-row">
+            <input type="checkbox" checked={selected.includes(cid)} onChange={() => onToggle(cid)} />
+            <span>{unitLabel(cid)}</span>
+          </label>
+        ))}
+        <button
+          type="button"
+          className="btn-primary"
+          disabled={selected.length !== pending.requiredLosses}
+          onClick={() =>
+            onDispatch(
+              { type: 'resolveCasualtyChoice', playerId: humanPlayerId, counterIds: selected },
+              false,
+            )
+          }
+        >
+          Confirm Casualties ({selected.length}/{pending.requiredLosses})
         </button>
       </div>
     </section>

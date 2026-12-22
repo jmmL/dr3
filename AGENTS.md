@@ -34,6 +34,7 @@
 - **Full Playwright suite:** `npm run test:e2e` runs Chromium + iOS Safari/WebKit + Firefox (`npm run test:e2e:portable` runs Chromium; Firefox binary requires `npx playwright install firefox`).
 - **Local reference PDFs:** Keep local reference PDFs (such as `docs/refs/DR3_Rulebook.pdf`) uncommitted and ignored (`docs/refs/*.pdf`) unless explicitly authorized.
 - **Phone layout & e2e:** At ≤960px the drawer is a short bottom sheet (`sheet-expand-btn` opens units/tabs) and touch taps preview a move before committing. E2E specs use `openSheetDetails` / `closeSheetDetails` (`src/test/e2e/helpers.ts`); `computeViewportInsets` must mirror the CSS breakpoints. Every state change autosaves to `dr3:v3:autosave`.
+- **E2E entry:** a first visit opens New Game, and testing aids (Audit, Grid, Dev Scenarios, seed) are hidden. Use `openGame` from `src/test/e2e/helpers.ts`. Replacing a game with unsaved progress shows `confirm-modal`.
 - **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 
 - **Printed rulebook over paraphrase:** `docs/refs/dr3_rules.json` omits or misstates some rules (elimination victory, assassination ties, mercenary counts). Check the printed rulebook before treating a rule as covered.

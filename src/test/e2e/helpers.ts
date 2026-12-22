@@ -16,3 +16,15 @@ export async function closeSheetDetails(page: Page) {
     await handle.click();
   }
 }
+
+/** Opens the app with developer tools on, past the first-visit New Game screen. */
+export async function openGame(page: Page) {
+  await page.goto('/?dev');
+  await dismissNewGame(page);
+}
+
+export async function dismissNewGame(page: Page) {
+  await page.getByTestId('board-svg').waitFor();
+  const cancel = page.getByRole('dialog').getByRole('button', { name: 'Cancel' });
+  if (await cancel.isVisible()) await cancel.click();
+}

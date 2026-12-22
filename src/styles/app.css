@@ -668,6 +668,104 @@ body,
   z-index: 40;
 }
 
+.recap-card {
+  position: fixed;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(380px, calc(100vw - 16px));
+  padding: 0.6rem 0.7rem;
+  background: var(--surface);
+  border: 1px solid #fbbf24;
+  border-radius: 6px;
+  box-shadow: var(--glass-shadow);
+  font-size: 0.8rem;
+  /* Under the drawer, so an opened phone sheet covers it. */
+  z-index: 24;
+}
+
+.recap-list {
+  max-height: 26vh;
+  overflow-y: auto;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recap-list[hidden] {
+  display: none;
+}
+
+.recap-card .section-header-row {
+  gap: 0.4rem;
+}
+
+.recap-card .section-heading {
+  flex: 1;
+}
+
+.recap-item {
+  display: block;
+  width: 100%;
+  padding: 0.3rem 0;
+  border: none;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+
+button.recap-item {
+  cursor: pointer;
+}
+
+.recap-show {
+  color: #fbbf24;
+  text-decoration: underline;
+}
+
+.recap-hex {
+  fill: none;
+  stroke: #fbbf24;
+  stroke-width: 5;
+  stroke-dasharray: 10 5;
+}
+
+.attack-halo {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 7;
+}
+
+.attack-ring {
+  fill: none;
+  stroke: #b91c1c;
+  stroke-width: 3.5;
+  stroke-dasharray: 9 5;
+}
+
+.attack-badge {
+  fill: #b91c1c;
+  stroke: #ffffff;
+  stroke-width: 2;
+}
+
+.attack-badge-icon {
+  fill: #ffffff;
+  font-size: 14px;
+}
+
+.rules-list {
+  margin: 0 0 0.8rem;
+  padding-left: 1.1rem;
+  line-height: 1.45;
+}
+
+.modal-backdrop--top {
+  z-index: 90;
+}
+
 /* Primary & Secondary Action Buttons */
 .btn-primary,
 .btn-secondary,
@@ -1189,6 +1287,14 @@ button:disabled {
   .move-confirm {
     top: 134px;
   }
+
+  .recap-card {
+    top: 134px;
+  }
+
+  .score-btn {
+    font-size: 0.74rem;
+  }
 }
 
 /* Phone in landscape: the sheet becomes a side column so the map keeps its height. */
@@ -1244,6 +1350,13 @@ button:disabled {
 
   .seg-btn {
     height: 32px;
+  }
+
+  .recap-card {
+    top: 102px;
+    left: 8px;
+    transform: none;
+    width: min(300px, calc(100vw - 332px));
   }
 
   .move-confirm {
@@ -1348,5 +1461,18 @@ button:disabled {
 @media (prefers-reduced-motion: reduce) {
   .cpu-spinner {
     animation: none;
+  }
+}
+
+/* Narrow phones: the badge alone names the player, leaving room for the score. */
+@media (max-width: 420px) {
+  .actor-readout > span:last-child {
+    display: none;
+  }
+}
+
+@media (max-width: 340px) {
+  .actor-readout {
+    display: none;
   }
 }

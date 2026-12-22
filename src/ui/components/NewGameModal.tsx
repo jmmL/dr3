@@ -6,12 +6,14 @@ interface NewGameModalProps {
   readonly catalog: ReferenceCatalog;
   readonly onStart: (opts: NewGameOptions) => void;
   readonly onClose?: () => void;
+  readonly showSeed: boolean;
 }
 
 export const NewGameModal: React.FC<NewGameModalProps> = ({
   catalog,
   onStart,
   onClose,
+  showSeed,
 }) => {
   const [humanChoice, setHumanChoice] = useState<string>('random');
   const [opponentCount, setOpponentCount] = useState(1);
@@ -139,16 +141,18 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
           </p>
         )}
 
-        <div className="form-field">
-          <label htmlFor="game-seed">Deterministic Seed</label>
-          <input
-            id="game-seed"
-            type="text"
-            value={seed}
-            onChange={(e) => setSeed(e.target.value)}
-            required
-          />
-        </div>
+        {showSeed && (
+          <div className="form-field">
+            <label htmlFor="game-seed">Deterministic Seed</label>
+            <input
+              id="game-seed"
+              type="text"
+              value={seed}
+              onChange={(e) => setSeed(e.target.value)}
+              required
+            />
+          </div>
+        )}
 
         <label className="check-row" style={{ marginBottom: '0.6rem' }}>
           <input

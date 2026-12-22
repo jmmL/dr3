@@ -15,6 +15,7 @@ import { useBoardKeyboard } from '@/ui/useBoardKeyboard';
 import { CounterChitLayer } from './CounterChitLayer';
 import { MapAuditLegend, MapAuditSvgLayer, buildAuditGeometry } from './MapAuditLayer';
 import { MapCanvasLayer, useDevicePixelRatio } from './MapCanvasLayer';
+import { MapMarkers } from './MapMarkers';
 import { MapToolbar } from './MapToolbar';
 
 interface HexBoardProps {
@@ -27,6 +28,11 @@ interface HexBoardProps {
   readonly highlightedHexCosts: ReadonlyMap<string, number | null>;
   readonly attackableHexKeys: ReadonlySet<string>;
   readonly previewDestination?: ReachableDestination | null;
+  /** Where opponents acted since the last turn. */
+  readonly recapHexes: readonly HexCoord[];
+  /** A new object each time the player asks to see a hex. */
+  readonly focusRequest: HexCoord | null;
+  readonly devTools: boolean;
   readonly onSelectHex: (coord: HexCoord, options?: { readonly preview?: boolean }) => void;
   readonly onHoverHexKey?: (key: string | null) => void;
 }
@@ -41,6 +47,9 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   highlightedHexCosts,
   attackableHexKeys,
   previewDestination,
+  recapHexes,
+  focusRequest,
+  devTools,
   onSelectHex,
   onHoverHexKey,
 }) => {
@@ -83,6 +92,14 @@ export const HexBoard: React.FC<HexBoardProps> = ({
       lastCampaignKeyRef.current = campaignKey;
     }
   }, [viewerHomeFactionId, view.phase, view.revision, focusHex.col, focusHex.row, cal, cam]);
+
+  const centerRef = React.useRef(cam.centerOnMapPoint);
+  centerRef.current = cam.centerOnMapPoint;
+  useEffect(() => {
+    if (!focusRequest) return;
+    const pt = mapHexCenter(focusRequest.col, focusRequest.row, cal);
+    centerRef.current(pt.x, pt.y, 1.8);
+  }, [focusRequest, cal]);
 
   const boardKeyboard = useBoardKeyboard({
     view,
@@ -345,6 +362,8 @@ export const HexBoard: React.FC<HexBoardProps> = ({
 
             <CounterChitLayer stacksByHex={stacksByHex} view={view} catalog={catalog} selectedKey={selectedKey} />
 
+            <MapMarkers recapHexes={recapHexes} attackableHexKeys={attackableHexKeys} />
+
             {cursorPoints && (
               <polygon
                 points={cursorPoints}
@@ -377,6 +396,7 @@ export const HexBoard: React.FC<HexBoardProps> = ({
 
         <MapToolbar
           drawerOpen={drawerOpen}
+          devTools={devTools}
           zoomPercent={cam.zoomPercent}
           showGrid={showGrid}
           showAudit={showAudit}

@@ -9,6 +9,8 @@ import type {
 } from '@/engine/types';
 import type { ReachableDestination } from '@/engine/map/pathfinding';
 import { StageActionPanel } from './StageActionPanel';
+import type { ConfirmRequest } from './Modal';
+import { humanizeMessage } from '@/ui/place-names';
 import { HexInspectorSection } from './HexInspectorSection';
 import { FactionBadge } from './FactionBadge';
 import { ScrollIcon } from './Icons';
@@ -36,6 +38,8 @@ interface SidebarProps {
   readonly onToggleCounterSelection: (counterId: CounterId) => void;
   readonly onSelectAllInHex: (counterIds: readonly CounterId[]) => void;
   readonly onDispatch: (action: GameAction, trackUndo: boolean) => void;
+  readonly canStillAttack: boolean;
+  readonly onConfirmRequest: (request: ConfirmRequest) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -57,6 +61,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleCounterSelection,
   onSelectAllInHex,
   onDispatch,
+  canStillAttack,
+  onConfirmRequest,
 }) => {
   const [activeTab, setActiveTab] = useState<DrawerTab>('inspect');
   const [logFilter, setLogFilter] = useState<LogFilter>('all');
@@ -129,6 +135,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           friendlyCastleHexes={friendlyCastleHexes}
           friendlyPortHexes={friendlyPortHexes}
           onDispatch={onDispatch}
+          selectedHex={selectedHex}
+          canStillAttack={canStillAttack}
+          onConfirmRequest={onConfirmRequest}
         />
 
         {view.phase === 'gameover' && view.gameOver && (
@@ -346,7 +355,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {filteredLog.slice(0, 120).map((entry) => (
                 <li key={entry.id} className="log-entry">
                   <span className="log-round num">R{entry.round}</span>
-                  <span>{entry.message}</span>
+                  <span>{humanizeMessage(catalog, entry.message)}</span>
                 </li>
               ))}
             </ol>
