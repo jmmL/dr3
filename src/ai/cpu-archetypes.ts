@@ -17,10 +17,18 @@ export interface CpuProfile {
   readonly minMarchSize: number;
   /** Sorties when besiegers number no more than this multiple of the defenders. */
   readonly sortieRatio: number;
-  /** Goes after one opponent at a time: the one easiest to beat. */
-  readonly singleTarget: boolean;
   /** Fights only players who have attacked it or marched into its kingdom. */
   readonly peaceful: boolean;
+  /** The home monarch stays behind walls instead of marching. */
+  readonly guardMonarch: boolean;
+  /** Weighs each embassy by its chance of success, and will assassinate. */
+  readonly shrewdDiplomacy: boolean;
+  /** Raises mercenaries where the fighting is. */
+  readonly forwardMuster: boolean;
+  /** Movement score for closing on a force besieging one of its castles. */
+  readonly relieve: number;
+  /** Extra pull towards the single most promising enemy castle. */
+  readonly objective: number;
 }
 
 const BALANCED: CpuProfile = {
@@ -31,8 +39,12 @@ const BALANCED: CpuProfile = {
   garrison: 'none',
   minMarchSize: 1,
   sortieRatio: 1,
-  singleTarget: false,
   peaceful: false,
+  guardMonarch: false,
+  shrewdDiplomacy: false,
+  forwardMuster: false,
+  relieve: 0,
+  objective: 0,
 };
 
 /** `balanced` is the default CPU and the behaviour of games saved before personalities existed. */
@@ -49,7 +61,17 @@ export const CPU_PROFILES: Readonly<Record<CpuArchetype | 'balanced', CpuProfile
     minMarchSize: 3,
     sortieRatio: 0.5,
   },
-  strategist: { ...BALANCED, dangerPenalty: 8, garrison: 'threatened', singleTarget: true },
+  strategist: {
+    ...BALANCED,
+    retreatRatio: 2,
+    dangerPenalty: 8,
+    garrison: 'threatened',
+    guardMonarch: true,
+    shrewdDiplomacy: true,
+    forwardMuster: true,
+    relieve: 15,
+    objective: 6,
+  },
   friendly: { ...BALANCED, neutralPenalty: 30, peaceful: true },
 };
 
@@ -76,27 +98,6 @@ export function listHostilePlayerIds(
       if (kingdom === me.homeFactionId) trespassers.add(c.ownerPlayerId);
     }
     return new Set(rivals.filter((pid) => me.attackedBy?.includes(pid) || trespassers.has(pid)));
-  }
-
-  if (profile.singleTarget && rivals.length > 1) {
-    const strength = (pid: PlayerId): number => {
-      let total = 0;
-      for (const c of Object.values(view.counters)) {
-        if (c.ownerPlayerId === pid && c.location.kind === 'hex' && c.type === 'army') total += 1;
-      }
-      for (const castle of Object.values(view.castles)) {
-        if (castle.controlledByPlayerId === pid && !castle.plundered) total += castle.intrinsicDefense;
-      }
-      return total;
-    };
-    const home = catalog.factions.get(me.homeFactionId)!.capitalCoord;
-    const cost = (pid: PlayerId): number => {
-      const capital = catalog.factions.get(view.players[pid]!.homeFactionId)!.capitalCoord;
-      return strength(pid) + Math.abs(capital.col - home.col) + Math.abs(capital.row - home.row);
-    };
-    const [victim] = [...rivals].sort((a, b) => cost(a) - cost(b));
-    // Still fights anyone who has already struck at it.
-    return new Set(rivals.filter((pid) => pid === victim || me.attackedBy?.includes(pid)));
   }
 
   return new Set(rivals);

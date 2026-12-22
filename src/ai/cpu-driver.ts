@@ -34,6 +34,7 @@ import {
   evaluateMonarchThreat,
   scoreMultiHexAttack,
 } from './cpu-tactics';
+import { chooseBestEmbassy, chooseReinforcement } from './cpu-strategist';
 import { chooseEncirclementMove, listSiegeHoldIds } from './cpu-siege';
 import { getCpuProfile, listHostilePlayerIds } from './cpu-archetypes';
 
@@ -113,6 +114,12 @@ function chooseDiplomacyAction(
   const enemyCapitals = view.playerIds
     .filter((pid) => pid !== cpuId && !view.players[pid]!.eliminated)
     .map((pid) => catalog.factions.get(view.players[pid]!.homeFactionId)!.capitalCoord);
+
+  if (getCpuProfile(view, cpuId).shrewdDiplomacy) {
+    const fronts = [homeCapital, ...enemyCapitals];
+    const embassy = chooseBestEmbassy(view, publicProjectionFromView(view), catalog, legalActions, fronts);
+    return embassy ?? legalActions.find((a) => a.type === 'skipDiplomacy') ?? legalActions[0]!;
+  }
 
   let bestAction: GameAction | null = null;
   let bestScore = -Infinity;
@@ -236,12 +243,101 @@ function listGarrisonKeys(
   return keys;
 }
 
+function findHomeMonarch(view: PlayerView, playerId: PlayerId): Counter | undefined {
+  const home = view.players[playerId]?.homeFactionId;
+  return Object.values(view.counters).find(
+    (c) => c.type === 'monarch' && c.factionId === home && c.location.kind === 'hex',
+  );
+}
+
+function listEnemyHomeMonarchs(view: PlayerView, hostile: ReadonlySet<PlayerId>): HexCoord[] {
+  return [...hostile].flatMap((pid) => {
+    const at = findHomeMonarch(view, pid)?.location;
+    return at?.kind === 'hex' ? [{ col: at.col, row: at.row }] : [];
+  });
+}
+
+/** A guarded monarch never marches with the armies. */
+function listGuardIds(view: PlayerView, cpuId: PlayerId): ReadonlySet<CounterId> {
+  const monarch = getCpuProfile(view, cpuId).guardMonarch ? findHomeMonarch(view, cpuId) : undefined;
+  return new Set(monarch ? [monarch.id] : []);
+}
+
+/** Gets the home monarch inside the nearest safe castle, and keeps it there. */
+function shelterMonarch(
+  view: PlayerView,
+  proj: GameState,
+  catalog: ReferenceCatalog,
+  cpuId: PlayerId,
+): GameAction | null {
+  const monarch = findHomeMonarch(view, cpuId);
+  if (monarch?.location.kind !== 'hex' || monarch.location.insideCastle || monarch.hasMoved) return null;
+  if (!canCounterMoveThisTurn(proj, monarch, cpuId).ok) return null;
+  const at = monarch.location;
+  const castles = Object.values(view.castles).filter(
+    (c) => c.controlledByPlayerId === cpuId && !c.plundered && !view.activeSieges[c.id],
+  );
+  if (castles.length === 0) return null;
+  if (castles.some((c) => c.col === at.col && c.row === at.row)) {
+    return { type: 'toggleCastlePosition', playerId: cpuId, counterIds: [monarch.id], insideCastle: true };
+  }
+  let best: { to: HexCoord; dist: number } | null = null;
+  const now = minHexDistance(at, castles);
+  for (const dest of findReachableHexes(proj, catalog, cpuId, [monarch]).values()) {
+    if (violatesParanoidRestriction(proj, catalog, [monarch], dest)) continue;
+    const dist = minHexDistance(dest, castles);
+    if (dist < now && (!best || dist < best.dist)) best = { to: { col: dest.col, row: dest.row }, dist };
+  }
+  if (!best) return null;
+  return {
+    type: 'moveCounters',
+    playerId: cpuId,
+    counterIds: [monarch.id],
+    to: best.to,
+    enterCastle: best.dist === 0,
+  };
+}
+
+/** The enemy castle offering the most for the least: near home, weakly held, better still with a monarch. */
+function pickObjective(
+  view: PlayerView,
+  catalog: ReferenceCatalog,
+  cpuId: PlayerId,
+  hostile: ReadonlySet<PlayerId>,
+): HexCoord | null {
+  const home = catalog.factions.get(view.players[cpuId]!.homeFactionId)!.capitalCoord;
+  const monarchs = listEnemyHomeMonarchs(view, hostile);
+  let best: { at: HexCoord; value: number } | null = null;
+  for (const castle of Object.values(view.castles)) {
+    const owner = castle.controlledByPlayerId;
+    if (owner === null || !hostile.has(owner) || castle.plundered) continue;
+    const garrison = Object.values(view.counters).filter(
+      (c) =>
+        c.type === 'army' &&
+        c.location.kind === 'hex' &&
+        c.location.col === castle.col &&
+        c.location.row === castle.row,
+    ).length;
+    const hasMonarch = monarchs.some((m) => m.col === castle.col && m.row === castle.row);
+    const value =
+      (castle.intrinsicDefense * 5 + (hasMonarch ? 30 : 0) + (view.activeSieges[castle.id] ? 20 : 0)) /
+      (castle.intrinsicDefense + garrison + hexDistance(home, castle) / 4 + 1);
+    if (!best || value > best.value) best = { at: { col: castle.col, row: castle.row }, value };
+  }
+  return best?.at ?? null;
+}
+
 function chooseMovementAction(
   view: PlayerView,
   catalog: ReferenceCatalog,
 ): GameAction | null {
   const cpuId = view.viewerPlayerId;
   const proj = publicProjectionFromView(view);
+
+  const guard = getCpuProfile(view, cpuId).guardMonarch
+    ? shelterMonarch(view, proj, catalog, cpuId)
+    : null;
+  if (guard) return guard;
 
   // Epic 5: Check home-monarch protection first (Rule 26 / 28.2)
   const monarchThreat = evaluateMonarchThreat(view, catalog, cpuId);
@@ -347,9 +443,16 @@ function chooseMovementAction(
   }
 
   const siegeHoldIds = listSiegeHoldIds(proj, catalog, cpuId);
+  const guarded = listGuardIds(view, cpuId);
+  const sieged: HexCoord[] = [];
+  for (const siege of Object.values(view.activeSieges)) {
+    const castle = view.castles[siege.castleId]!;
+    if (castle.controlledByPlayerId === cpuId) sieged.push(castle);
+  }
+  const prize = profile.objective > 0 ? pickObjective(view, catalog, cpuId, hostile) : null;
 
   // Split stacks to close the ring around an enemy castle when it can be done this turn
-  const unavailableIds = new Set(siegeHoldIds);
+  const unavailableIds = new Set([...siegeHoldIds, ...guarded]);
   const homeMonarchHex =
     monarchThreat && monarchThreat.threatHexes.length > 0 ? monarchThreat.monarchCoord : null;
   for (const c of Object.values(view.counters)) {
@@ -381,7 +484,7 @@ function chooseMovementAction(
   const stacksByKey = new Map<string, Counter[]>();
   for (const c of Object.values(view.counters)) {
     if (c.ownerPlayerId !== cpuId || c.hasMoved || c.location.kind !== 'hex') continue;
-    if (c.type === 'ambassador' || siegeHoldIds.has(c.id)) continue;
+    if (c.type === 'ambassador' || siegeHoldIds.has(c.id) || guarded.has(c.id)) continue;
     if (!canCounterMoveThisTurn(proj, c, cpuId).ok) continue;
     const stackKey = `${c.location.col},${c.location.row}:${c.type === 'fleet' ? 'fleet' : 'land'}`;
     const list = stacksByKey.get(stackKey) ?? [];
@@ -482,6 +585,12 @@ function chooseMovementAction(
       }
 
       let score = progress * 10 + movingGroup.length * 1.5 + (evacuatesGrace ? 18 : 0) + siegeBonus;
+      if (profile.relieve > 0 && sieged.length > 0) {
+        score += (minHexDistance(cand.origin, sieged) - minHexDistance(dest, sieged)) * profile.relieve;
+      }
+      if (prize) {
+        score += (hexDistance(cand.origin, prize) - hexDistance(dest, prize)) * profile.objective;
+      }
 
       // Strongly avoid stepping into neutral kingdom territory (saves -1 diplomatic penalty!)
       let violatesNeutral = false;
@@ -976,6 +1085,11 @@ export function chooseCpuAction(
           (a) => a.type === 'resolveEventReplacement' && a.choice.kind === 'regular',
         );
         if (reg) return reg;
+        if (getCpuProfile(view, view.viewerPlayerId).forwardMuster) {
+          const fronts = listEnemyStacks(view, view.viewerPlayerId);
+          const forward = fronts.length > 0 ? chooseReinforcement(legalActions, fronts) : null;
+          if (forward) return forward;
+        }
         const merc = legalActions.find(
           (a) => a.type === 'resolveEventReplacement' && a.choice.kind === 'mercenary',
         );

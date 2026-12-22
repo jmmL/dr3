@@ -5,7 +5,7 @@ import { createInitialGameState } from '@/engine/rules/setup';
 import { applyAction } from '@/engine/reduce';
 import { getPlayerView } from '@/engine/view';
 import { listHostilePlayerIds } from '@/ai/cpu-archetypes';
-import { chooseCombatDeclaration } from '@/ai/cpu-driver';
+import { chooseCombatDeclaration, pickCpuActionFromState } from '@/ai/cpu-driver';
 import { buildPlayerConfigs } from '@/ui/new-game';
 import type { CpuArchetype, GameState } from '@/engine/types';
 
@@ -105,5 +105,31 @@ describe('mandatory attacks', () => {
     expect(next).toMatchObject({ type: 'declareAttack', targetHex: { col: 7, row: 14 } });
     const joined = applyAction(first.value, next!, catalog);
     expect(joined.ok).toBe(true);
+  });
+});
+
+describe('strategist', () => {
+  it('keeps its monarch out of the marching armies', () => {
+    const players = buildPlayerConfigs({ seed: 'guard', opponents: [{ archetype: 'strategist' }] });
+    const game = createInitialGameState({ seed: 'guard', players }, catalog);
+    if (!game.ok) throw new Error(game.reason);
+    let state: GameState = {
+      ...game.value,
+      phase: 'playing',
+      pendingDecisions: [],
+      roundOrder: ['p1', 'p0'],
+      stage: 'movement',
+    };
+    const monarch = Object.values(state.counters).find(
+      (c) => c.type === 'monarch' && c.factionId === state.players['p1']!.homeFactionId,
+    )!;
+    for (let i = 0; i < 40 && state.stage === 'movement'; i += 1) {
+      const action = pickCpuActionFromState(state, 'p1', catalog)!;
+      if (action.type === 'moveCounters') expect(action.counterIds).not.toContain(monarch.id);
+      const result = applyAction(state, action, catalog);
+      if (!result.ok) throw new Error(result.reason);
+      state = result.value;
+    }
+    expect(state.stage).not.toBe('movement');
   });
 });
