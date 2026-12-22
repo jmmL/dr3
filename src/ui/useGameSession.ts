@@ -284,7 +284,11 @@ export function useGameSession() {
 
     for (const nb of getNeighborCoords(catalog.map, origin.col, origin.row)) {
       const k = hexKey(nb.col, nb.row);
-      if (state.turnState.attackedHexKeys.includes(k)) continue;
+      // An attacked hex stays open to units joining a single-stack attack on it.
+      const joinable = state.turnState.declaredAttacks.some(
+        (atk) => !atk.additionalTargetHexes && hexKey(atk.targetHex.col, atk.targetHex.row) === k,
+      );
+      if (state.turnState.attackedHexKeys.includes(k) && !joinable) continue;
       if (getOutsideEnemyCombatUnits(state, HUMAN_PLAYER_ID, nb).length === 0) continue;
       const nbHex = getHex(catalog.map, nb.col, nb.row);
       if (!nbHex) continue;
@@ -410,7 +414,7 @@ export function useGameSession() {
   );
 
   const eligibleSiegeCastles = useMemo(() => {
-    if (!isHumanTurn || state.stage !== 'movement') return [];
+    if (!isHumanTurn || (state.stage !== 'movement' && state.stage !== 'combat')) return [];
     return Object.values(state.castles)
       .filter(
         (cas) =>

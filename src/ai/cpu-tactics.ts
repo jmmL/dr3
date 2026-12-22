@@ -318,13 +318,15 @@ export function scoreMultiHexAttack(
   targetHex: HexCoord,
   attackerPool: readonly Counter[],
   includeHomeMonarchOverride = false,
+  additionalTargetHexes: readonly HexCoord[] = [],
 ): MultiHexAttackScore | null {
   const homeFactionId = view.players[cpuId]?.homeFactionId;
+  const targets = [targetHex, ...additionalTargetHexes];
+  const isTarget = (col: number, row: number) => targets.some((t) => t.col === col && t.row === row);
   const defenders = Object.values(view.counters).filter(
     (c) =>
       c.location.kind === 'hex' &&
-      c.location.col === targetHex.col &&
-      c.location.row === targetHex.row &&
+      isTarget(c.location.col, c.location.row) &&
       !c.location.insideCastle &&
       c.ownerPlayerId !== null &&
       c.ownerPlayerId !== cpuId &&
@@ -352,6 +354,7 @@ export function scoreMultiHexAttack(
     filteredAttackers.map((c) => c.id),
     targetHex,
     defenderPlayerId,
+    additionalTargetHexes,
   );
   if (!math) return null;
 
@@ -369,8 +372,7 @@ export function scoreMultiHexAttack(
       c.type === 'monarch' &&
       c.ownerPlayerId === defenderPlayerId &&
       c.location.kind === 'hex' &&
-      c.location.col === targetHex.col &&
-      c.location.row === targetHex.row &&
+      isTarget(c.location.col, c.location.row) &&
       !c.location.insideCastle,
   );
   const relivesFriendlySiege = Object.values(view.castles).some(
@@ -378,14 +380,13 @@ export function scoreMultiHexAttack(
       !cas.plundered &&
       cas.controlledByPlayerId === cpuId &&
       Boolean(view.activeSieges[cas.id]) &&
-      isAdjacent(targetHex, { col: cas.col, row: cas.row }),
+      targets.some((t) => isAdjacent(t, { col: cas.col, row: cas.row })),
   );
   const clearsCastleDefenders = Object.values(view.castles).some(
     (cas) =>
       !cas.plundered &&
       cas.controlledByPlayerId === defenderPlayerId &&
-      cas.col === targetHex.col &&
-      cas.row === targetHex.row,
+      isTarget(cas.col, cas.row),
   );
 
   // Avoid suicidal single-hex attacks; allow slight -1 if multi-hex siege relief

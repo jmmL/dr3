@@ -66,6 +66,12 @@ export function evaluateSiegeRequirements(
   const insideDefenderIds: CounterId[] = [];
   let outsideDefenderCount = 0;
   const besiegingCounters: Counter[] = [];
+  const canCountInSiege = (c: Counter): boolean =>
+    !c.heldFromSiege &&
+    !(c.cannotActUntilRound !== null && state.round < c.cannotActUntilRound) &&
+    (Boolean(options?.ignoreBadOmens) ||
+      c.factionId === 'mercenary' ||
+      state.turnState.badOmensFactionId !== c.factionId);
 
   for (const c of Object.values(state.counters)) {
     if (c.location.kind !== 'hex') continue;
@@ -83,18 +89,27 @@ export function evaluateSiegeRequirements(
     }
 
     if (c.ownerPlayerId === playerId && neighborKeySet.has(hexKey(c.location.col, c.location.row))) {
-      if (c.cannotActUntilRound !== null && state.round < c.cannotActUntilRound) continue;
-      if (
-        !options?.ignoreBadOmens &&
-        c.factionId !== 'mercenary' &&
-        state.turnState.badOmensFactionId === c.factionId
-      ) {
-        continue;
-      }
+      if (!canCountInSiege(c)) continue;
       const unitHex = getHex(catalog.map, c.location.col, c.location.row);
       if (!unitHex || !canUnitCrossHexsideForCombat(catalog.map, state, c.type, unitHex, castleHex, playerId)) {
         continue;
       }
+      besiegingCounters.push(c);
+    }
+  }
+
+  // Rulebook p. 10: armies aboard besieging fleets count, but exert no zone of siege.
+  const besiegingFleetIds = new Set(
+    besiegingCounters.filter((c) => c.type === 'fleet').map((c) => c.id),
+  );
+  for (const c of Object.values(state.counters)) {
+    if (
+      c.type === 'army' &&
+      c.ownerPlayerId === playerId &&
+      c.location.kind === 'aboardFleet' &&
+      besiegingFleetIds.has(c.location.fleetId) &&
+      canCountInSiege(c)
+    ) {
       besiegingCounters.push(c);
     }
   }

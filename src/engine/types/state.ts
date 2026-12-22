@@ -49,6 +49,8 @@ export interface Counter {
   readonly hasMoved: boolean;
   readonly hasAttacked: boolean;
   readonly hasRetreated: boolean;
+  /** Moved by a retreat: cannot count in a siege until its owner\'s movement step ends (p. 9). */
+  readonly heldFromSiege?: boolean;
   readonly usedLeaderBonus: boolean;
   readonly leaderAssistMonarchId?: CounterId | null;
   readonly transportedThisTurn: boolean;
@@ -115,6 +117,10 @@ export interface DeclaredAttack {
   readonly defenderPlayerId: PlayerId;
   readonly attackerCounterIds: readonly CounterId[];
   readonly targetHex: HexCoord;
+  /** Further enemy stacks adjacent to `targetHex`, fought as one stack with it (rulebook p. 14). */
+  readonly additionalTargetHexes?: readonly HexCoord[];
+  /** Target hexes whose defenders have already had their chance to retreat. */
+  readonly retreatOfferedHexKeys?: readonly string[];
   readonly resolved: boolean;
 }
 
@@ -336,6 +342,7 @@ export type GameAction =
       readonly playerId: PlayerId;
       readonly attackerCounterIds: readonly CounterId[];
       readonly targetHex: HexCoord;
+      readonly additionalTargetHexes?: readonly HexCoord[];
     }
   | { readonly type: 'closeAttackDeclarations'; readonly playerId: PlayerId }
   | { readonly type: 'resolveBattle'; readonly playerId: PlayerId; readonly attackId: string }

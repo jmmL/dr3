@@ -226,7 +226,14 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
     const dest = pending.legalDestinations[selectedRetreatDest] ?? pending.legalDestinations[0];
     const attack = view.turnState.declaredAttacks.find((a) => a.id === pending.attackId);
     const combatMath = attack
-      ? computeCombatMath(view, catalog, attack.attackerCounterIds, pending.targetHex, pending.playerId)
+      ? computeCombatMath(
+          view,
+          catalog,
+          attack.attackerCounterIds,
+          attack.targetHex,
+          pending.playerId,
+          attack.additionalTargetHexes,
+        )
       : null;
     const fmt = (n: number) => `${n >= 0 ? '+' : ''}${n}`;
     return (

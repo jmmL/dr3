@@ -4,6 +4,7 @@ import { hexKey } from '@/engine/types';
 import type { ReachableDestination } from '@/engine/map/pathfinding';
 import { getHex } from '@/engine/map/hex-grid';
 import { computeMapEdgeAudit } from '@/engine/map/terrain';
+import { getAttackTargetHexes } from '@/engine/rules/combat';
 import {
   MINARIA_MAP_CALIBRATION,
   mapHexCenter,
@@ -155,7 +156,6 @@ export const HexBoard: React.FC<HexBoardProps> = ({
     const arrows: Array<{ id: string; x1: number; y1: number; x2: number; y2: number }> = [];
     for (const atk of view.turnState.declaredAttacks) {
       if (atk.resolved) continue;
-      const to = mapHexCenter(atk.targetHex.col, atk.targetHex.row, cal);
       const seenOrigins = new Set<string>();
       for (const cid of atk.attackerCounterIds) {
         const c = view.counters[cid];
@@ -164,7 +164,11 @@ export const HexBoard: React.FC<HexBoardProps> = ({
         if (seenOrigins.has(okKey)) continue;
         seenOrigins.add(okKey);
         const from = mapHexCenter(c.location.col, c.location.row, cal);
-        arrows.push({ id: `${atk.id}:${okKey}`, x1: from.x, y1: from.y, x2: to.x, y2: to.y });
+        for (const target of getAttackTargetHexes(atk)) {
+          const to = mapHexCenter(target.col, target.row, cal);
+          const id = `${atk.id}:${okKey}:${hexKey(target.col, target.row)}`;
+          arrows.push({ id, x1: from.x, y1: from.y, x2: to.x, y2: to.y });
+        }
       }
     }
     return arrows;

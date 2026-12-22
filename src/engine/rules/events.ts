@@ -322,9 +322,11 @@ export function rollRandomEvent(
 
     case 5: {
       eventName = 'Bad Omens';
-      const controlled: FactionId[] = [player.homeFactionId];
+      // Rulebook p. 6: drawn from every player kingdom and its allies, not only the roller's.
+      const playing = state.playerIds.filter((pid) => !state.players[pid]!.eliminated);
+      const controlled: FactionId[] = playing.map((pid) => state.players[pid]!.homeFactionId);
       for (const f of Object.values(state.factions)) {
-        if (f.status === 'allied' && f.controllerPlayerId === playerId) {
+        if (f.status === 'allied' && f.controllerPlayerId && playing.includes(f.controllerPlayerId)) {
           controlled.push(f.id);
         }
       }
