@@ -37,6 +37,7 @@
 - **Remote CI verification:** After pushing commits or updating a PR, monitor GitHub Actions checks until all workflows pass; do not assume a remote branch is healthy solely from local checks.
 
 - **Printed rulebook over paraphrase:** `docs/refs/dr3_rules.json` omits or misstates some rules (elimination victory, assassination ties, mercenary counts). Check the printed rulebook before treating a rule as covered.
+- **CPU personalities:** styles live as knobs in `src/ai/cpu-archetypes.ts`; a CPU with no `archetype` plays as before. A CPU that declines fights must still satisfy mandatory attacks (rule 25.12.1), by joining an existing attack if need be, or the turn has no legal action.
 - **Leaving an alliance:** route monarch deaths and successors through `src/engine/rules/succession.ts`, so confusion timing, castle ownership and grudges stay consistent.
 
 ## Toolchain

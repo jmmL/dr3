@@ -15,6 +15,10 @@ Thank you all for such a wonderful game. If you enjoy playing here, please consi
 
 *Divine Right*, its artwork and its text belong to their respective owners, and nothing in this repository grants a licence to reuse them. This project isn't affiliated with or endorsed by the creators or publisher. If you are one of them and would like anything changed or removed, please [open an issue](https://github.com/jmmL/dr3/issues) and we'll gladly help.
 
+## Playing
+
+Start a new game to face one to five CPU opponents, each with a personality: aggressive, timid, strategist or friendly.
+
 ## Quick Start
 
 ```bash

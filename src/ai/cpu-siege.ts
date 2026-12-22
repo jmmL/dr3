@@ -207,6 +207,7 @@ export function chooseEncirclementMove(
   catalog: ReferenceCatalog,
   cpuId: PlayerId,
   unavailableIds: ReadonlySet<CounterId>,
+  hostileIds?: ReadonlySet<PlayerId>,
 ): EncirclementMove | null {
   const units = Object.values(proj.counters).filter(
     (c) =>
@@ -223,6 +224,7 @@ export function chooseEncirclementMove(
     if (castle.plundered || castle.controlledByPlayerId === null || castle.controlledByPlayerId === cpuId) {
       continue;
     }
+    if (hostileIds && !hostileIds.has(castle.controlledByPlayerId)) continue;
     const siege = proj.activeSieges[castle.id];
     if (siege && siege.besiegerPlayerId !== cpuId) continue;
     // Skip castles too far away for enough units to matter, before the costlier checks.

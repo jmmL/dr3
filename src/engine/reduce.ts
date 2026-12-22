@@ -1,4 +1,4 @@
-import type { DomainResult, GameAction, GameState, ReferenceCatalog } from '@/engine/types';
+import type { DomainResult, GameAction, GameState, PlayerId, ReferenceCatalog } from '@/engine/types';
 import { ok } from '@/engine/types';
 import { autoPlaceZornUnits, placeZornUnit } from './rules/deployment';
 import { rollRandomEvent, resolveEventLoss, resolveEventReplacement } from './rules/events';
@@ -135,6 +135,29 @@ function applyActionCore(
   }
 }
 
+/** Remembers who has struck at whom, so that a friendly CPU knows when to fight back. */
+function recordAggression(state: GameState, action: GameAction): GameState {
+  let victims: readonly PlayerId[] = [];
+  if (action.type === 'declareSiege') {
+    const owner = state.castles[action.castleId]?.controlledByPlayerId;
+    victims = owner ? [owner] : [];
+  } else if (action.type === 'declareAttack') {
+    victims = state.turnState.declaredAttacks
+      .filter((a) => a.attackerCounterIds.some((id) => action.attackerCounterIds.includes(id)))
+      .map((a) => a.defenderPlayerId);
+  }
+  let players = state.players;
+  for (const pid of victims) {
+    const victim = players[pid];
+    if (!victim || victim.attackedBy?.includes(action.playerId)) continue;
+    players = {
+      ...players,
+      [pid]: { ...victim, attackedBy: [...(victim.attackedBy ?? []), action.playerId] },
+    };
+  }
+  return players === state.players ? state : { ...state, players };
+}
+
 export function applyAction(
   state: GameState,
   action: GameAction,
@@ -144,7 +167,7 @@ export function applyAction(
   if (!result.ok) {
     return result;
   }
-  let next = reconcilePlunderedCastles(result.value);
+  let next = reconcilePlunderedCastles(recordAggression(result.value, action));
   if (Object.keys(next.activeSieges).length > 0) {
     next = reconcileActiveSieges(next, catalog);
   }

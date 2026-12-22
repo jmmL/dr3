@@ -53,6 +53,7 @@ export function buildCastleSiegePlan(
   proj: GameState,
   catalog: ReferenceCatalog,
   cpuId: PlayerId,
+  hostileIds?: ReadonlySet<PlayerId>,
 ): CastleSiegePlan {
   const uncoveredRingHexKeys = new Set<string>();
   const portFleetHexKeys = new Set<string>();
@@ -103,6 +104,7 @@ export function buildCastleSiegePlan(
       castle.plundered ||
       castle.controlledByPlayerId === null ||
       castle.controlledByPlayerId === cpuId ||
+      (hostileIds && !hostileIds.has(castle.controlledByPlayerId)) ||
       view.activeSieges[castle.id]
     ) {
       continue;
@@ -319,6 +321,7 @@ export function scoreMultiHexAttack(
   attackerPool: readonly Counter[],
   includeHomeMonarchOverride = false,
   additionalTargetHexes: readonly HexCoord[] = [],
+  minNetMod = 0,
 ): MultiHexAttackScore | null {
   const homeFactionId = view.players[cpuId]?.homeFactionId;
   const targets = [targetHex, ...additionalTargetHexes];
@@ -390,10 +393,9 @@ export function scoreMultiHexAttack(
   );
 
   // Avoid suicidal single-hex attacks; allow slight -1 if multi-hex siege relief
-  if (netMod < -1) return null;
-  if (netMod === -1 && !(relivesFriendlySiege && originHexCount >= 2 && combatAttackers.length >= 2)) {
-    return null;
-  }
+  // Relieving our own siege is worth slightly worse odds, if the attack comes from two sides.
+  const reliefPush = relivesFriendlySiege && originHexCount >= 2 && combatAttackers.length >= 2;
+  if (netMod < (reliefPush ? Math.min(minNetMod, 0) - 1 : minNetMod)) return null;
 
   const score =
     netMod * 12 +

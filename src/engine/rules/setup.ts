@@ -78,6 +78,7 @@ export function createInitialGameState(
       eliminatedRound: null,
       usedAssassination: false,
       duelledPlayerIds: [],
+      ...(p.archetype ? { archetype: p.archetype } : {}),
     };
   }
 

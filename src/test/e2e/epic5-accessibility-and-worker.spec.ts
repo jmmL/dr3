@@ -104,6 +104,9 @@ test.describe('Epic 5 — Web Worker CPU, Accessibility & Colorblind Badges', ()
     await page.getByTestId('game-menu-btn').click();
     await page.getByRole('menuitem', { name: 'New Game…' }).click();
     await page.locator('#game-seed').fill('dr3-default-seed');
+    // These kingdoms with this seed put the human first.
+    await page.locator('#human-faction').selectOption('hothior');
+    await page.locator('#cpu-faction').selectOption('mivior');
     await page.getByRole('button', { name: 'Start Campaign' }).click();
     await expect(page.getByTestId('round-indicator')).toContainText('Round 1 / 20');
     await expect(page.getByTestId('roll-event-btn')).toBeVisible();
