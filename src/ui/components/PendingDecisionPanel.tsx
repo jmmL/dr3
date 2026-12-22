@@ -94,8 +94,7 @@ export const PendingDecisionPanel: React.FC<PendingDecisionPanelProps> = ({
   ]);
   const unitLabel = (cid: CounterId) => {
     const unit = view.counters[cid]!;
-    const place = describeUnitPlace(catalog, view.counters, unit);
-    return place ? `${unit.name} · ${place}` : unit.name;
+    return [unit.name, describeUnitPlace(catalog, view.counters, unit)].filter(Boolean).join(' · ');
   };
 
   if (pending.playerId !== humanPlayerId) {
