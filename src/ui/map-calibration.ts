@@ -7,9 +7,9 @@ export interface MapCalibration {
   readonly imagePath: string;
   readonly imageWidth: number;
   readonly imageHeight: number;
-  /** Horizontal circumradius derived from full 35-hex width of dr3hires.jpg */
+  /** Horizontal circumradius derived from full 35-hex width of the printed map */
   readonly radiusX: number;
-  /** Vertical circumradius derived from full 31-row height of dr3hires.jpg */
+  /** Vertical circumradius derived from full 31-row height of the printed map */
   readonly radiusY: number;
   /** Horizontal shear/rotation per canonical vertical unit (accounts for scan tilt) */
   readonly skewX: number;
@@ -22,19 +22,19 @@ export interface MapCalibration {
 }
 
 /**
- * Odd-r pointy-top affine calibration for public/assets/dr3hires.jpg (2556x1824).
+ * Odd-r pointy-top affine calibration for public/assets/minaria-map.jpg (2208x1680).
  * Even rows (A, C, ..., EE) have 35 hexes (cols 0..34); odd rows (B, D, ..., DD) shift right by +0.5 hexWidth (cols 0..33).
  */
 export const MINARIA_MAP_CALIBRATION: MapCalibration = {
-  imagePath: './assets/dr3hires.jpg',
-  imageWidth: 2556,
-  imageHeight: 1824,
+  imagePath: './assets/minaria-map.jpg',
+  imageWidth: 2208,
+  imageHeight: 1680,
   radiusX: 34.8925,
   radiusY: 34.8918,
   skewX: 0.1073,
   skewY: -0.0444,
-  offsetX: 161.638,
-  offsetY: 203.294,
+  offsetX: 65.638,
+  offsetY: 59.294,
 };
 
 function mapCanonicalToPixel(

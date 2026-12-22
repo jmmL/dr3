@@ -41,6 +41,7 @@
 - **Measuring CPU strength:** compare old and new over several hundred seeded games with seats and kingdoms rotated, and confirm on seeds not used while tuning; a few dozen games are all noise.
 - **CPU personalities:** styles live as knobs in `src/ai/cpu-archetypes.ts`; a CPU with no `archetype` plays as before. A CPU that declines fights must still satisfy mandatory attacks (rule 25.12.1), by joining an existing attack if need be, or the turn has no legal action.
 - **Leaving an alliance:** route monarch deaths and successors through `src/engine/rules/succession.ts`, so confusion timing, castle ownership and grudges stay consistent.
+- **Board image edits:** `public/assets/minaria-map.jpg` is cropped to the map (the printed key is `map-key.png`). If it is re-cropped or resized, move `MINARIA_MAP_CALIBRATION` and the pinned corners in `hex-grid.test.ts` with it, and rename the file so a cached copy cannot be drawn against new coordinates.
 
 ## Toolchain
 

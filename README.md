@@ -9,7 +9,7 @@ Live deployment: https://jmml.github.io/dr3/
 DR3 is an unofficial, non-commercial fan project, made out of love for *Divine Right* and the world of Minaria. All credit for the game belongs to the people who created it:
 
 - **Game:** *Divine Right*, designed by Glenn Rahman and Kenneth Rahman. The 3rd Edition (2024) is published by [Pungo Games](https://www.worthingtonpublishing.com/pungo-games).
-- **Map art:** the beautiful map of Minaria is by **Barry Beadman**, with Kenneth Rahman, David C. Sutherland III and David A. Trampier also credited as artists.
+- **Map art:** the beautiful map of Minaria is by **Barry Beadman**, with Kenneth Rahman, David C. Sutherland III and David A. Trampier also credited as artists. Copyright Registration #1135321 2024 Barry Beadman.
 
 Thank you all for such a wonderful game. If you enjoy playing here, please consider buying the board game and supporting its creators.
 

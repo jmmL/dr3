@@ -65,11 +65,11 @@ describe('Odd-r pointy-top hex grid', () => {
   it('renders regular pointy-top polygon coordinates within image bounds', () => {
     const tl = mapHexCenter(0, 0);
     const br = mapHexCenter(34, 30);
-    expect(tl.x).toBeCloseTo(161.638, 2);
-    expect(tl.y).toBeCloseTo(203.294, 2);
-    // Affine calibration keeps SE corner (34,30) locked to printed dr3hires.jpg hex grid
-    expect(br.x).toBeCloseTo(2221.3, 0);
-    expect(br.y).toBeCloseTo(1770.8, 0);
+    expect(tl.x).toBeCloseTo(65.638, 2);
+    expect(tl.y).toBeCloseTo(59.294, 2);
+    // Affine calibration keeps SE corner (34,30) locked to printed minaria-map.jpg hex grid
+    expect(br.x).toBeCloseTo(2125.3, 0);
+    expect(br.y).toBeCloseTo(1626.8, 0);
     for (const hex of catalog.map.hexList) {
       const center = mapHexCenter(hex.col, hex.row);
       expect(center.x).toBeGreaterThan(0);

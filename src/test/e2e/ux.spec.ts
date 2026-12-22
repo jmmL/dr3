@@ -62,3 +62,14 @@ test.describe('Quality of life', () => {
     await expect(page.getByTestId('turn-recap')).toBeHidden();
   });
 });
+
+test('the map key opens from the toolbar with the artist credit', async ({ page }) => {
+  await openGame(page);
+  await page.getByTestId('map-key-btn').click();
+  const key = page.getByTestId('map-key-modal');
+  await expect(key.getByRole('img')).toBeVisible();
+  await expect(key).toContainText('Copyright Registration #1135321 2024 Barry Beadman');
+  expect(await key.getByRole('img').evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(480);
+  await page.keyboard.press('Escape');
+  await expect(key).toBeHidden();
+});
