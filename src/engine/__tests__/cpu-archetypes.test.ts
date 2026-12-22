@@ -6,6 +6,7 @@ import { applyAction } from '@/engine/reduce';
 import { getPlayerView } from '@/engine/view';
 import { listHostilePlayerIds } from '@/ai/cpu-archetypes';
 import { chooseCombatDeclaration, pickCpuActionFromState } from '@/ai/cpu-driver';
+import { chooseReinforcement } from '@/ai/cpu-strategist';
 import { buildPlayerConfigs } from '@/ui/new-game';
 import type { CpuArchetype, GameState } from '@/engine/types';
 
@@ -131,5 +132,17 @@ describe('strategist', () => {
       state = result.value;
     }
     expect(state.stage).not.toBe('movement');
+  });
+});
+
+describe('strategist reinforcements', () => {
+  it('raises a mercenary at the site nearest the fighting', () => {
+    const muster = (col: number, row: number) => ({
+      type: 'resolveEventReplacement' as const,
+      playerId: 'p1',
+      choice: { kind: 'mercenary' as const, counterId: 'merc_army#1', col, row },
+    });
+    const [far, near] = [muster(2, 2), muster(20, 12)];
+    expect(chooseReinforcement([far, near], [{ col: 21, row: 12 }])).toBe(near);
   });
 });
