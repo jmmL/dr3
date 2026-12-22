@@ -7,7 +7,7 @@ export const MAX_OPPONENTS = 5;
 export const ARCHETYPES: ReadonlyArray<{ id: CpuArchetype; label: string; blurb: string }> = [
   { id: 'aggressive', label: 'Aggressive', blurb: 'Takes risky fights and rarely backs off.' },
   { id: 'timid', label: 'Timid', blurb: 'Guards home, fights only with the odds in its favour.' },
-  { id: 'strategist', label: 'Strategist', blurb: 'Picks off one rival at a time and protects threatened castles.' },
+  { id: 'strategist', label: 'Strategist', blurb: 'The hardest to beat: guards its monarch, goes for weak castles and rescues its own.' },
   { id: 'friendly', label: 'Friendly', blurb: 'Leaves you alone until you attack or enter its kingdom.' },
 ];
 
